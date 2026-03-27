@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 import { useState, useEffect } from 'react';
 import { api, formatCurrency, CATEGORY_EMOJI } from '@/lib/api';
 import { toast } from '@/components/Toast';
@@ -12,7 +12,7 @@ function ProductModal({ product, categories, rawMaterials, onClose, onSave }) {
       : { name:'', category: categories[0]||'', price:'', sku:'', description:'', recipe:[], variants:[], modifiers:[] }
   );
   const [saving, setSaving] = useState(false);
-  const [activeTab, setActiveTab] = useState('info'); // info | recipe | modifiers
+  const [activeTab, setActiveTab] = useState('info'); // info | recipe | variants | modifiers
 
   // Recipe builder
   const [recipeMaterialId, setRecipeMaterialId] = useState('');
@@ -21,6 +21,13 @@ function ProductModal({ product, categories, rawMaterials, onClose, onSave }) {
   // Modifier builder
   const [modName, setModName] = useState('');
   const [modPriceAdj, setModPriceAdj] = useState('');
+
+  // Variant builder
+  const [varName, setVarName] = useState('');
+  const [varPrice, setVarPrice] = useState('');
+  const [varRecipeMaterialId, setVarRecipeMaterialId] = useState('');
+  const [varRecipeQty, setVarRecipeQty] = useState('');
+  const [editVariantIdx, setEditVariantIdx] = useState(null);
 
   async function handleSubmit(e) {
     e.preventDefault(); setSaving(true);
@@ -55,7 +62,7 @@ function ProductModal({ product, categories, rawMaterials, onClose, onSave }) {
   function getMaterialName(id) { return rawMaterials.find(m=>m.id===id)?.name||id; }
   function getMaterialUnit(id) { return rawMaterials.find(m=>m.id===id)?.unit||''; }
 
-  const tabs = [['info','📋 Info'],['recipe','🧪 Resep BOM'],['modifiers','✨ Modifier']];
+  const tabs = [['info','📋 Info'],['recipe','🧪 Resep BOM'],['variants','🌡️ Varian'],['modifiers','✨ Modifier']];
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -145,6 +152,100 @@ function ProductModal({ product, categories, rawMaterials, onClose, onSave }) {
               </>
             )}
 
+            {/* Tab: Variants (Hot/Ice) */}
+            {activeTab==='variants' && (
+              <>
+                <div style={{marginBottom:12,padding:'8px 12px',background:'rgba(139,69,19,0.06)',border:'1px solid var(--border)',borderRadius:8,fontSize:12,color:'var(--text-muted)',display:'flex',alignItems:'center',gap:8}}>
+                  🌡️ Varian memungkinkan harga dan resep bahan baku berbeda per opsi (misal: Hot vs Ice).
+                </div>
+                {form.variants.length>0 ? (
+                  <div style={{display:'flex',flexDirection:'column',gap:8,marginBottom:12}}>
+                    {form.variants.map((v,idx)=>(
+                      <div key={idx} style={{background:'var(--surface)',borderRadius:8,padding:'12px 14px',border:editVariantIdx===idx?'2px solid var(--primary)':'1px solid var(--border)'}}>
+                        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
+                          <div><span style={{fontWeight:700,fontSize:14}}>{v.name==='Hot'?'☕':'🧊'} {v.name}</span><span style={{marginLeft:10,color:'var(--primary)',fontWeight:700,fontSize:13}}>{formatCurrency(v.price)}</span></div>
+                          <div style={{display:'flex',gap:6}}>
+                            <button type="button" onClick={()=>{setEditVariantIdx(idx);setVarName(v.name);setVarPrice(v.price);}} style={{background:'none',border:'none',color:'var(--primary)',cursor:'pointer',fontSize:12,fontWeight:600}}>Edit</button>
+                            <button type="button" onClick={()=>setForm(f=>({...f,variants:f.variants.filter((_,i)=>i!==idx)}))} style={{background:'none',border:'none',color:'var(--danger)',cursor:'pointer'}}><Trash size={14}/></button>
+                          </div>
+                        </div>
+                        <div style={{fontSize:11,color:'var(--text-muted)'}}>
+                          {v.recipe&&v.recipe.length>0?`${v.recipe.length} bahan baku`:'Belum ada resep'}
+                        </div>
+                        {editVariantIdx===idx && (
+                          <div style={{marginTop:10,padding:10,background:'var(--card-bg)',borderRadius:8,border:'1px dashed var(--border)'}}>
+                            <div className="grid-2" style={{marginBottom:8}}>
+                              <div className="form-group" style={{marginBottom:0}}>
+                                <label className="form-label">Nama Varian</label>
+                                <input className="form-control" value={varName} onChange={e=>setVarName(e.target.value)} placeholder="Hot / Ice"/>
+                              </div>
+                              <div className="form-group" style={{marginBottom:0}}>
+                                <label className="form-label">Harga (Rp)</label>
+                                <input className="form-control" type="number" value={varPrice} onChange={e=>setVarPrice(e.target.value)} min={0}/>
+                              </div>
+                            </div>
+                            <div style={{fontSize:12,fontWeight:600,color:'var(--text-muted)',marginBottom:6}}>Resep Bahan Baku Varian:</div>
+                            {(v.recipe||[]).map((r,ri)=>(
+                              <div key={ri} style={{display:'flex',alignItems:'center',gap:6,fontSize:12,marginBottom:4}}>
+                                <span style={{flex:1}}>{getMaterialName(r.rawMaterialId)}</span>
+                                <span style={{color:'var(--accent)',fontWeight:700}}>{r.qty} {getMaterialUnit(r.rawMaterialId)}</span>
+                                <button type="button" onClick={()=>{const nr=[...v.recipe];nr.splice(ri,1);setForm(f=>({...f,variants:f.variants.map((vv,vi)=>vi===idx?{...vv,recipe:nr}:vv)}));}} style={{background:'none',border:'none',color:'var(--danger)',cursor:'pointer'}}><Trash size={12}/></button>
+                              </div>
+                            ))}
+                            <div style={{display:'grid',gridTemplateColumns:'1fr 80px auto',gap:6,marginTop:6}}>
+                              <select className="form-control" value={varRecipeMaterialId} onChange={e=>setVarRecipeMaterialId(e.target.value)} style={{fontSize:12}}>
+                                <option value="">— Pilih Bahan —</option>
+                                {rawMaterials.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+                              </select>
+                              <input className="form-control" type="number" value={varRecipeQty} onChange={e=>setVarRecipeQty(e.target.value)} placeholder="Qty" min={0.1} step="0.1" style={{fontSize:12}}/>
+                              <button type="button" className="btn btn-primary btn-sm" onClick={()=>{
+                                if(!varRecipeMaterialId||!varRecipeQty)return;
+                                const newRecipe=[...(v.recipe||[])];
+                                const exist=newRecipe.findIndex(r=>r.rawMaterialId===varRecipeMaterialId);
+                                if(exist>=0)newRecipe[exist]={...newRecipe[exist],qty:Number(varRecipeQty)};
+                                else newRecipe.push({rawMaterialId:varRecipeMaterialId,qty:Number(varRecipeQty)});
+                                setForm(f=>({...f,variants:f.variants.map((vv,vi)=>vi===idx?{...vv,recipe:newRecipe}:vv)}));
+                                setVarRecipeMaterialId('');setVarRecipeQty('');
+                              }}><Plus size={14}/></button>
+                            </div>
+                            <div style={{display:'flex',gap:6,marginTop:8}}>
+                              <button type="button" className="btn btn-primary btn-sm" onClick={()=>{
+                                setForm(f=>({...f,variants:f.variants.map((vv,vi)=>vi===idx?{...vv,name:varName||vv.name,price:Number(varPrice)||vv.price}:vv)}));
+                                setEditVariantIdx(null);setVarName('');setVarPrice('');
+                              }}>Simpan Varian</button>
+                              <button type="button" className="btn btn-secondary btn-sm" onClick={()=>{setEditVariantIdx(null);setVarName('');setVarPrice('');}}>Batal</button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{padding:16,background:'var(--surface)',borderRadius:8,textAlign:'center',fontSize:13,color:'var(--text-dim)',marginBottom:12}}>Belum ada varian. Tambahkan di bawah.</div>
+                )}
+                <div style={{background:'var(--surface)',borderRadius:10,padding:14,border:'1px dashed var(--border)'}}>
+                  <div style={{fontSize:12,fontWeight:600,color:'var(--text-muted)',marginBottom:10}}>+ Tambah Varian Baru</div>
+                  <div style={{display:'grid',gridTemplateColumns:'1fr 1fr auto',gap:8,alignItems:'flex-end'}}>
+                    <div className="form-group" style={{marginBottom:0}}>
+                      <label className="form-label">Nama Varian</label>
+                      <input className="form-control" value={varName} onChange={e=>setVarName(e.target.value)} placeholder="Contoh: Hot, Ice"/>
+                    </div>
+                    <div className="form-group" style={{marginBottom:0}}>
+                      <label className="form-label">Harga (Rp)</label>
+                      <input className="form-control" type="number" value={varPrice} onChange={e=>setVarPrice(e.target.value)} placeholder="0" min={0}/>
+                    </div>
+                    <button type="button" className="btn btn-primary btn-icon" onClick={()=>{
+                      if(!varName.trim()){toast('Masukkan nama varian!','error');return;}
+                      if(!varPrice||Number(varPrice)<=0){toast('Masukkan harga valid!','error');return;}
+                      setForm(f=>({...f,variants:[...f.variants,{name:varName.trim(),price:Number(varPrice),recipe:[]}]}));
+                      setVarName('');setVarPrice('');
+                    }} style={{height:42,alignSelf:'flex-end'}}><Plus size={18}/></button>
+                  </div>
+                  <div style={{fontSize:11,color:'var(--text-dim)',marginTop:8}}>💡 Setelah menambahkan varian, klik Edit untuk mengatur resep bahan baku per varian.</div>
+                </div>
+              </>
+            )}
+
             {/* Tab: Modifiers */}
             {activeTab==='modifiers' && (
               <>
@@ -222,7 +323,11 @@ export default function ProdukPage() {
   const filtered = products.filter(p=>
     (!selectedCat||p.category===selectedCat) &&
     (!search||p.name.toLowerCase().includes(search.toLowerCase())||(p.sku||'').toLowerCase().includes(search.toLowerCase()))
-  );
+  ).sort((a,b) => {
+    const catCmp = (a.category||'').localeCompare(b.category||'');
+    if (catCmp !== 0) return catCmp;
+    return (a.name||'').localeCompare(b.name||'');
+  });
 
   return (
     <div>

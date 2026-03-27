@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api, formatCurrency, CATEGORY_EMOJI, getUser } from '@/lib/api';
 import { rawMaterialsStore } from '@/lib/store';
@@ -10,12 +10,21 @@ import {
   Wallet, SplitSquareHorizontal, Bike, UtensilsCrossed, Package2
 } from 'lucide-react';
 
-const TAX_RATE = 0.11;
 const POINTS_VALUE = 1000;
 const POINTS_RATE  = 10000;
 const SHIFT_KEY = 'welasih_active_shift';
 const HELD_KEY  = 'welasih_held_orders';
 const GOFOOD_SURCHARGE = 0.20;
+
+/* ─ Rupiah input helpers ─*/
+function formatInputRupiah(val) {
+  const num = val.replace(/\D/g, '');
+  if (!num) return '';
+  return Number(num).toLocaleString('id-ID');
+}
+function parseRupiah(val) {
+  return Number((val || '').replace(/\D/g, '')) || 0;
+}
 
 /* ─ discount helpers ─*/
 function getApplicableDiscounts(product, discounts, isMember) {
@@ -62,11 +71,11 @@ function BukaShiftModal({ onConfirm }) {
           <div className="shift-modal-title">Buka Shift Kasir</div>
           <div className="shift-modal-sub">Hitung uang di laci dan masukkan modal awal sebelum memulai transaksi.</div>
         </div>
-        <form onSubmit={e => { e.preventDefault(); const v = parseFloat(modalKas); if (isNaN(v)||v<0){toast('Modal tidak valid!','error');return;} onConfirm(v); }}>
+        <form onSubmit={e => { e.preventDefault(); const v = parseRupiah(modalKas); if (isNaN(v)||v<0){toast('Modal tidak valid!','error');return;} onConfirm(v); }}>
           <div className="shift-modal-body">
             <div className="form-group">
               <label className="form-label">Modal Awal Laci Kasir (Rp)</label>
-              <input className="form-control" type="number" value={modalKas} onChange={e=>setModalKas(e.target.value)} placeholder="Contoh: 500000" min={0} style={{fontSize:20,fontWeight:700,textAlign:'right'}} autoFocus required />
+              <input className="form-control" type="text" inputMode="numeric" value={modalKas} onChange={e=>setModalKas(formatInputRupiah(e.target.value))} placeholder="Contoh: 500.000" style={{fontSize:20,fontWeight:700,textAlign:'right'}} autoFocus required />
             </div>
             <div style={{fontSize:12,color:'var(--text-muted)',background:'var(--surface)',borderRadius:8,padding:'10px 14px'}}>💡 Modal awal digunakan untuk rekap kas saat tutup shift.</div>
           </div>
@@ -89,7 +98,7 @@ function TutupShiftModal({ shift, cashSalesTotal, onClose, onConfirm }) {
 
   const totalPetty = pettyCash.reduce((s,p) => s + (p.amount||0), 0);
   const expectedCash = shift.modalAwal + cashSalesTotal - totalPetty;
-  const fisik = parseFloat(fisikCash) || 0;
+  const fisik = parseRupiah(fisikCash);
   const diff = fisik - expectedCash;
   const diffAbs = Math.abs(diff);
   const diffLabel = diff===0 ? 'PAS ✅' : diff>0 ? `Lebih Rp ${formatCurrency(diffAbs)}` : `Kurang Rp ${formatCurrency(diffAbs)}`;
@@ -98,8 +107,9 @@ function TutupShiftModal({ shift, cashSalesTotal, onClose, onConfirm }) {
 
   function addPetty(e) {
     e.preventDefault();
-    if (!pcDesc||!pcAmount||Number(pcAmount)<=0){toast('Isi deskripsi & nominal!','error');return;}
-    const updated = [...pettyCash, {id:Date.now(),desc:pcDesc,amount:Number(pcAmount)}];
+    const pcVal = parseRupiah(pcAmount);
+    if (!pcDesc||!pcVal||pcVal<=0){toast('Isi deskripsi & nominal!','error');return;}
+    const updated = [...pettyCash, {id:Date.now(),desc:pcDesc,amount:pcVal}];
     setPettyCash(updated);
     const updShift = {...shift, pettyCash:updated};
     saveShift(updShift);
@@ -127,14 +137,14 @@ function TutupShiftModal({ shift, cashSalesTotal, onClose, onConfirm }) {
                 ))}
                 <form onSubmit={addPetty} style={{display:'grid',gridTemplateColumns:'1fr 120px auto',gap:6,marginTop:8,alignItems:'flex-end'}}>
                   <input className="form-control" value={pcDesc} onChange={e=>setPcDesc(e.target.value)} placeholder="Deskripsi" style={{fontSize:12}} />
-                  <input className="form-control" type="number" value={pcAmount} onChange={e=>setPcAmount(e.target.value)} placeholder="Rp" min={1} style={{fontSize:12}} />
+                  <input className="form-control" type="text" inputMode="numeric" value={pcAmount} onChange={e=>setPcAmount(formatInputRupiah(e.target.value))} placeholder="Rp" style={{fontSize:12}} />
                   <button type="submit" className="btn btn-secondary btn-sm" style={{height:38}}><Plus size={14}/></button>
                 </form>
                 {totalPetty>0 && <div style={{marginTop:8,fontSize:12,color:'var(--danger)',fontWeight:700}}>Total Pengeluaran: -{formatCurrency(totalPetty)}</div>}
               </div>
               <div className="form-group">
                 <label className="form-label">Total Uang Fisik di Laci (Rp)</label>
-                <input className="form-control" type="number" value={fisikCash} onChange={e=>setFisikCash(e.target.value)} placeholder="Hitung & masukkan total uang fisik" min={0} style={{fontSize:20,fontWeight:700,textAlign:'right'}} autoFocus required />
+                <input className="form-control" type="text" inputMode="numeric" value={fisikCash} onChange={e=>setFisikCash(formatInputRupiah(e.target.value))} placeholder="Hitung & masukkan total uang fisik" style={{fontSize:20,fontWeight:700,textAlign:'right'}} autoFocus required />
               </div>
             </div>
             <div className="shift-modal-footer">
@@ -424,14 +434,18 @@ export default function KasirPage() {
   const [showSplitPayment, setShowSplitPayment] = useState(false);
   const [splitPayments, setSplitPayments] = useState([]);
   const [shiftTransactions, setShiftTransactions] = useState(0);
+  const [taxRate, setTaxRate] = useState(0.11);
+  const [noteEditKey, setNoteEditKey] = useState(null);
+  const [noteText, setNoteText] = useState('');
 
   const isMember = !!selectedCustomer;
 
   useEffect(() => { const s = getShift(); setShift(s); setHeldOrders(getHeld()); }, []);
 
   const loadData = useCallback(async () => {
-    const [p, c, d, custs] = await Promise.all([api.getProducts(), api.getCategories(), api.getActiveDiscounts(), api.getCustomers()]);
+    const [p, c, d, custs, settings] = await Promise.all([api.getProducts(), api.getCategories(), api.getActiveDiscounts(), api.getCustomers(), api.getSettings()]);
     setProducts(p); setCategories(['Semua',...c]); setDiscounts(d); setCustomers(custs);
+    if (settings && settings.taxRate !== undefined) setTaxRate(settings.taxRate / 100);
     setRawTick(t=>t+1);
   }, []);
   useEffect(() => { loadData(); }, [loadData]);
@@ -542,17 +556,30 @@ export default function KasirPage() {
   }
   function removeItem(cartKey) { setCart(prev=>prev.filter(i=>i.cartKey!==cartKey)); }
 
+  /* ─ Cart Notes ─*/
+  function openNoteEditor(cartKey) {
+    const item = cart.find(i=>i.cartKey===cartKey);
+    setNoteEditKey(cartKey);
+    setNoteText(item?.note || '');
+  }
+  function saveNote() {
+    setCart(prev=>prev.map(i=>i.cartKey===noteEditKey?{...i,note:noteText.trim()}:i));
+    setNoteEditKey(null); setNoteText('');
+  }
+
   /* ─ Totals ─*/
   const subtotalBase = cart.reduce((s,i)=>s+i.subtotal,0);
   const goFoodSurcharge = orderType==='GoFood' ? Math.round(subtotalBase*GOFOOD_SURCHARGE) : 0;
   const subtotal = subtotalBase + goFoodSurcharge;
   const totalItemDiscount = cart.reduce((s,i)=>s+(i.discountAmount||0)*i.qty,0);
   const pointsDiscount = pointsToRedeem*POINTS_VALUE;
-  const tax = Math.round(subtotal*TAX_RATE);
+  const taxPercent = Math.round(taxRate * 100);
+  const tax = Math.round(subtotal*taxRate);
   const total = Math.max(0, subtotal+tax-pointsDiscount);
-  const change = paymentMethod==='Tunai' ? Math.max(0,parseFloat(cashAmount||0)-total) : 0;
+  const change = paymentMethod==='Tunai' ? Math.max(0,parseRupiah(cashAmount)-total) : 0;
   const maxPoints = selectedCustomer ? Math.min(selectedCustomer.loyaltyPoints, Math.floor((subtotal+tax)/POINTS_VALUE)) : 0;
   const earnedPoints = Math.floor(total/POINTS_RATE);
+
 
   function selectCustomer(c) { setSelectedCustomer(c); setCustomerSearch(c.name); setShowCustomerDrop(false); setPointsToRedeem(0); }
 
@@ -582,12 +609,12 @@ export default function KasirPage() {
   async function handlePayment(splits) {
     const user = getUser();
     // For cash single-method, validate amount
-    if (!splits && paymentMethod==='Tunai' && parseFloat(cashAmount)<total) { toast('Uang tidak cukup!','error'); return; }
+    if (!splits && paymentMethod==='Tunai' && parseRupiah(cashAmount)<total) { toast('Uang tidak cukup!','error'); return; }
     const effectiveSplits = splits || [{method:paymentMethod,amount:total}];
     const primaryMethod = effectiveSplits.map(s=>s.method).join('+');
     try {
       const order = await api.createOrder({
-        items: cart.map(i=>({productId:i.productId,name:i.name,price:i.effectivePrice,originalPrice:i.price,qty:i.qty,subtotal:i.subtotal,discountAmount:i.discountAmount,recipe:i.recipe})),
+        items: cart.map(i=>({productId:i.productId,name:i.name,price:i.effectivePrice,originalPrice:i.price,qty:i.qty,subtotal:i.subtotal,discountAmount:i.discountAmount,recipe:i.recipe,note:i.note||''})),
         paymentMethod: primaryMethod,
         cashierId:user?.id, cashierName:user?.name,
         customerId:selectedCustomer?.id||null, customerName:selectedCustomer?.name||null,
@@ -648,12 +675,14 @@ export default function KasirPage() {
         ? <div className="cart-empty"><div className="cart-empty-icon">🛒</div><div>Keranjang kosong</div><div style={{fontSize:13}}>Klik produk untuk menambahkan</div></div>
         : <div className="cart-items">
           {cart.map(item=>(
-            <div key={item.cartKey} className="cart-item">
+            <div key={item.cartKey} className="cart-item" style={{flexWrap:'wrap'}}>
               <div style={{width:32,height:32,borderRadius:8,background:'var(--surface)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,fontSize:16}}>{CATEGORY_EMOJI[item.category]||'📦'}</div>
               <div style={{flex:1,minWidth:0}}>
                 <div className="cart-item-name">{item.name}</div>
                 <div className="cart-item-price">{formatCurrency(item.effectivePrice)}{item.discountAmount>0&&<span style={{color:'var(--success)',marginLeft:6,fontSize:11}}>-{item.discountLabel}</span>}</div>
+                {item.note && <div style={{fontSize:11,fontStyle:'italic',color:'var(--text-muted)',marginTop:2}}>📝 {item.note}</div>}
               </div>
+              <button onClick={()=>openNoteEditor(item.cartKey)} style={{background:'none',border:'none',cursor:'pointer',padding:4,fontSize:14,color:'var(--text-dim)'}} title="Catatan">📝</button>
               <div className="qty-control">
                 <button className="qty-btn" onClick={()=>updateQty(item.cartKey,-1)}><Minus size={12}/></button>
                 <span className="qty-value">{item.qty}</span>
@@ -661,6 +690,13 @@ export default function KasirPage() {
               </div>
               <div className="cart-item-total">{formatCurrency(item.subtotal)}</div>
               <button className="cart-remove" onClick={()=>removeItem(item.cartKey)}><Trash2 size={14}/></button>
+              {noteEditKey===item.cartKey && (
+                <div style={{width:'100%',display:'flex',gap:6,marginTop:6,paddingLeft:44}}>
+                  <input className="form-control" value={noteText} onChange={e=>setNoteText(e.target.value)} placeholder="Contoh: less sugar, extra hot" style={{fontSize:12,flex:1}} autoFocus onKeyDown={e=>{if(e.key==='Enter')saveNote();}}/>
+                  <button className="btn btn-primary btn-sm" onClick={saveNote} style={{fontSize:11}}>Simpan</button>
+                  <button className="btn btn-secondary btn-sm" onClick={()=>setNoteEditKey(null)} style={{fontSize:11}}>Batal</button>
+                </div>
+              )}
             </div>
           ))}
         </div>}
@@ -680,7 +716,7 @@ export default function KasirPage() {
           </div>
         )}
         {pointsDiscount>0 && <div className="summary-row discount-row"><span>⭐ Poin Ditukar</span><span>-{formatCurrency(pointsDiscount)}</span></div>}
-        <div className="summary-row"><span>Pajak (11%)</span><span>{formatCurrency(tax)}</span></div>
+        <div className="summary-row"><span>Pajak ({taxPercent}%)</span><span>{formatCurrency(tax)}</span></div>
         {isMember && cart.length>0 && <div style={{fontSize:12,color:'var(--accent)',textAlign:'right',marginBottom:4}}>+{earnedPoints} poin akan diperoleh</div>}
         <div className="summary-row total"><span>Total</span><span>{formatCurrency(total)}</span></div>
         <button className="pay-btn" disabled={cart.length===0} onClick={()=>setShowPayment(true)}>💳 Proses Pembayaran</button>
@@ -788,7 +824,11 @@ export default function KasirPage() {
                 : cart.map(item=>(
                   <div key={item.cartKey} className="cart-item">
                     <div style={{width:32,height:32,borderRadius:8,background:'var(--surface)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,fontSize:16}}>{CATEGORY_EMOJI[item.category]||'📦'}</div>
-                    <div style={{flex:1,minWidth:0}}><div className="cart-item-name">{item.name}</div><div className="cart-item-price">{formatCurrency(item.effectivePrice)}</div></div>
+                    <div style={{flex:1,minWidth:0}}>
+                      <div className="cart-item-name">{item.name}</div>
+                      <div className="cart-item-price">{formatCurrency(item.effectivePrice)}</div>
+                      {item.note && <div style={{fontSize:11,fontStyle:'italic',color:'var(--text-muted)',marginTop:2}}>📝 {item.note}</div>}
+                    </div>
                     <div className="qty-control"><button className="qty-btn" onClick={()=>updateQty(item.cartKey,-1)}><Minus size={12}/></button><span className="qty-value">{item.qty}</span><button className="qty-btn" onClick={()=>updateQty(item.cartKey,1)}><Plus size={12}/></button></div>
                     <div className="cart-item-total">{formatCurrency(item.subtotal)}</div>
                     <button className="cart-remove" onClick={()=>removeItem(item.cartKey)}><Trash2 size={14}/></button>
@@ -799,7 +839,7 @@ export default function KasirPage() {
               <div className="summary-row"><span>Subtotal</span><span>{formatCurrency(subtotalBase+totalItemDiscount)}</span></div>
               {goFoodSurcharge>0&&<div className="summary-row" style={{color:'var(--accent)'}}><span>🛵 GoFood +20%</span><span>+{formatCurrency(goFoodSurcharge)}</span></div>}
               {totalItemDiscount>0&&<div className="summary-row discount-row"><span>🏷️ Diskon</span><span>-{formatCurrency(totalItemDiscount)}</span></div>}
-              <div className="summary-row"><span>Pajak (11%)</span><span>{formatCurrency(tax)}</span></div>
+              <div className="summary-row"><span>Pajak ({taxPercent}%)</span><span>{formatCurrency(tax)}</span></div>
               <div className="summary-row total"><span>Total</span><span>{formatCurrency(total)}</span></div>
               <button className="pay-btn" disabled={cart.length===0} onClick={()=>{setShowMobileCart(false);setShowPayment(true);}}>💳 Proses Pembayaran</button>
               <button onClick={()=>{setShowMobileCart(false);setShowTutupShift(true);}} style={{width:'100%',marginTop:8,padding:'10px',background:'none',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-muted)',cursor:'pointer',fontSize:13}}>
@@ -844,28 +884,30 @@ export default function KasirPage() {
               {paymentMethod==='Tunai'&&(
                 <div className="form-group">
                   <label className="form-label">Uang Diterima</label>
-                  <input className="form-control" type="number" value={cashAmount} onChange={e=>setCashAmount(e.target.value)} placeholder={`Min. ${formatCurrency(total)}`} style={{fontSize:18,fontWeight:700,textAlign:'right'}}/>
-                  {parseFloat(cashAmount)>=total&&<div style={{marginTop:10,padding:10,background:'rgba(90,138,60,0.12)',borderRadius:8,display:'flex',justifyContent:'space-between'}}><span style={{color:'var(--success)',fontWeight:600}}>Kembalian</span><span style={{color:'var(--success)',fontWeight:800,fontSize:18}}>{formatCurrency(change)}</span></div>}
+                  <input className="form-control" type="text" inputMode="numeric" value={cashAmount} onChange={e=>setCashAmount(formatInputRupiah(e.target.value))} placeholder={`Min. ${formatCurrency(total)}`} style={{fontSize:18,fontWeight:700,textAlign:'right'}}/>
+                  {parseRupiah(cashAmount)>=total&&<div style={{marginTop:10,padding:10,background:'rgba(22,163,74,0.08)',borderRadius:8,display:'flex',justifyContent:'space-between'}}><span style={{color:'var(--success)',fontWeight:600}}>Kembalian</span><span style={{color:'var(--success)',fontWeight:800,fontSize:18}}>{formatCurrency(change)}</span></div>}
                 </div>
               )}
             </div>
             <div className="modal-footer" style={{flexWrap:'wrap',gap:8}}>
               <button className="btn btn-secondary" onClick={()=>setShowPayment(false)}>Batal</button>
               <button className="btn btn-secondary" onClick={()=>{setShowPayment(false);setShowSplitPayment(true);}} style={{display:'flex',alignItems:'center',gap:6}}><SplitSquareHorizontal size={14}/>Split</button>
-              <button className="btn btn-primary" onClick={()=>handlePayment(null)} disabled={paymentMethod==='Tunai'&&(!cashAmount||parseFloat(cashAmount)<total)}>✓ Konfirmasi Bayar</button>
+              <button className="btn btn-primary" onClick={()=>handlePayment(null)} disabled={paymentMethod==='Tunai'&&(!cashAmount||parseRupiah(cashAmount)<total)}>✓ Konfirmasi Bayar</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* RECEIPT */}
+      {/* RECEIPT — DUAL PRINT */}
       {showReceipt&&lastOrder&&(
         <div className="modal-overlay" onClick={()=>setShowReceipt(false)}>
-          <div className="modal" onClick={e=>e.stopPropagation()}>
+          <div className="modal modal-lg" onClick={e=>e.stopPropagation()}>
             <div className="modal-header"><div className="modal-title">Struk Pembayaran</div><button className="modal-close" onClick={()=>setShowReceipt(false)}><X size={16}/></button></div>
-            <div className="modal-body">
-              <div className="receipt" id="receipt-print">
+            <div className="modal-body" style={{display:'flex',gap:16,flexWrap:'wrap',justifyContent:'center'}}>
+              {/* Customer Receipt */}
+              <div className="receipt" id="receipt-customer" style={{flex:1,minWidth:260}}>
                 <div className="receipt-header">
+                  <img src="/logo.png" alt="Welasih" style={{width:60,height:60,borderRadius:10,objectFit:'cover',margin:'0 auto 8px',display:'block'}}/>
                   <div className="receipt-brand">Welasih</div>
                   <div style={{fontSize:12,color:'#666'}}>Sistem Kasir Modern</div>
                   <hr className="receipt-divider"/>
@@ -876,23 +918,64 @@ export default function KasirPage() {
                 </div>
                 <hr className="receipt-divider"/>
                 {lastOrder.items.map((item,i)=>(
-                  <div key={i} className="receipt-row"><span>{item.name} x{item.qty}</span><span>{formatCurrency(item.subtotal)}</span></div>
+                  <div key={i}>
+                    <div className="receipt-row"><span>{item.name} x{item.qty}</span><span>{formatCurrency(item.subtotal)}</span></div>
+                    {item.note&&<div style={{fontSize:10,fontStyle:'italic',color:'#888',marginBottom:4,paddingLeft:8}}>📝 {item.note}</div>}
+                  </div>
                 ))}
                 <hr className="receipt-divider"/>
                 {(lastOrder.itemDiscount||0)>0&&<div className="receipt-row" style={{color:'green'}}><span>Diskon Produk</span><span>-{formatCurrency(lastOrder.itemDiscount)}</span></div>}
                 {(lastOrder.goFoodSurcharge||0)>0&&<div className="receipt-row" style={{color:'orange'}}><span>GoFood +20%</span><span>+{formatCurrency(lastOrder.goFoodSurcharge)}</span></div>}
                 {(lastOrder.pointsRedeemed||0)>0&&<div className="receipt-row" style={{color:'green'}}><span>Tukar Poin ({lastOrder.pointsRedeemed} pts)</span><span>-{formatCurrency(lastOrder.pointsDiscount)}</span></div>}
-                <div className="receipt-row"><span>Pajak (11%)</span><span>{formatCurrency(lastOrder.tax)}</span></div>
+                <div className="receipt-row"><span>Pajak ({taxPercent}%)</span><span>{formatCurrency(lastOrder.tax)}</span></div>
                 <div className="receipt-row total"><span>TOTAL</span><span>{formatCurrency(lastOrder.total)}</span></div>
-                <div className="receipt-row"><span>Bayar ({lastOrder.paymentMethod})</span><span>{lastOrder.paymentMethod==='Tunai'?formatCurrency(parseFloat(cashAmount)||lastOrder.total):lastOrder.paymentMethod}</span></div>
+                <div className="receipt-row"><span>Bayar ({lastOrder.paymentMethod})</span><span>{lastOrder.paymentMethod==='Tunai'?formatCurrency(parseRupiah(cashAmount)||lastOrder.total):lastOrder.paymentMethod}</span></div>
                 {(lastOrder.change||0)>0&&<div className="receipt-row"><span>Kembalian</span><span>{formatCurrency(lastOrder.change)}</span></div>}
                 {(lastOrder.pointsEarned||0)>0&&<div className="receipt-row" style={{color:'#8B4513'}}><span>⭐ Poin diperoleh</span><span>+{lastOrder.pointsEarned} poin</span></div>}
                 <hr className="receipt-divider"/>
-                <div className="receipt-footer">Terima kasih telah berkunjung!<br/>Welasih Cafe</div>
+                <div className="receipt-footer">
+                  Terima kasih telah berkunjung!<br/>Welasih Cafe<br/><br/>
+                  <div style={{fontSize:11,color:'#888'}}>WiFi: Welasih_LT2 / Welasih_LT3<br/>Pass: uripurup</div>
+                </div>
+              </div>
+
+              {/* Checker / Barista Receipt */}
+              <div className="receipt" id="receipt-checker" style={{flex:1,minWidth:260}}>
+                <div className="receipt-header">
+                  <div style={{fontWeight:800,fontSize:16,marginBottom:2}}>☕ CHECKER BARISTA</div>
+                  <hr className="receipt-divider"/>
+                  <div style={{fontFamily:'monospace',fontSize:12,fontWeight:700}}>{lastOrder.receiptNo}</div>
+                  <div style={{fontSize:12}}>{new Date(lastOrder.createdAt).toLocaleString('id-ID')}</div>
+                  {lastOrder.orderType&&<div style={{fontSize:13,marginTop:4,fontWeight:700,background:'#f3f4f6',padding:'4px 10px',borderRadius:6,display:'inline-block'}}>{lastOrder.orderType}</div>}
+                </div>
+                <hr className="receipt-divider"/>
+                {lastOrder.items.map((item,i)=>(
+                  <div key={i} style={{marginBottom:8}}>
+                    <div style={{display:'flex',justifyContent:'space-between',fontWeight:600}}><span>{item.name}</span><span>x{item.qty}</span></div>
+                    {item.note&&<div style={{fontSize:11,fontStyle:'italic',color:'#666',paddingLeft:8}}>📝 {item.note}</div>}
+                  </div>
+                ))}
+                <hr className="receipt-divider"/>
+                <div className="receipt-footer" style={{fontWeight:600}}>Selesaikan pesanan di atas ☝️</div>
               </div>
             </div>
             <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={()=>window.print()}><Printer size={14}/> Cetak</button>
+              <button className="btn btn-secondary" onClick={()=>{
+                const checker = document.getElementById('receipt-checker');
+                if (checker) checker.classList.add('receipt-print-hide');
+                const customer = document.getElementById('receipt-customer');
+                if (customer) customer.classList.add('receipt-print-target');
+                window.print();
+                setTimeout(()=>{if(checker)checker.classList.remove('receipt-print-hide');if(customer)customer.classList.remove('receipt-print-target');},500);
+              }}><Printer size={14}/> Cetak Struk Pelanggan</button>
+              <button className="btn btn-amber" onClick={()=>{
+                const customer = document.getElementById('receipt-customer');
+                if (customer) customer.classList.add('receipt-print-hide');
+                const checker = document.getElementById('receipt-checker');
+                if (checker) checker.classList.add('receipt-print-target');
+                window.print();
+                setTimeout(()=>{if(customer)customer.classList.remove('receipt-print-hide');if(checker)checker.classList.remove('receipt-print-target');},500);
+              }}><Printer size={14}/> Cetak Checker Barista</button>
               <button className="btn btn-primary" onClick={()=>setShowReceipt(false)}>Selesai</button>
             </div>
           </div>
