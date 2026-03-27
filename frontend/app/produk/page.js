@@ -99,7 +99,8 @@ function ProductModal({ product, categories, rawMaterials, onClose, onSave }) {
                 <div className="grid-2">
                   <div className="form-group">
                     <label className="form-label">Harga Dasar (Rp) *</label>
-                    <input className="form-control" type="number" value={form.price} onChange={e=>setForm(f=>({...f,price:e.target.value}))} required min={0}/>
+                    <input className="form-control" type="number" value={form.price} onChange={e=>setForm(f=>({...f,price:e.target.value}))} required={form.variants.length===0} min={0} disabled={form.variants.length>0}/>
+                    {form.variants.length>0 && <div style={{fontSize:11,color:'var(--accent)',marginTop:4}}>⚠️ Harga ditentukan per varian di tab Varian.</div>}
                   </div>
                   <div className="form-group">
                     <label className="form-label">SKU</label>

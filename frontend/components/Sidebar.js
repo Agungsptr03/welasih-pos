@@ -5,26 +5,28 @@ import { getUser, clearSession } from '@/lib/api';
 import { canAccess, ROLE_LABEL, ROLE_COLOR } from '@/lib/rbac';
 import {
   LayoutDashboard, ShoppingCart, Package, BarChart3,
-  Users, UserCog, Settings, LogOut, FlaskConical, ShieldCheck, Tag
+  Users, UserCog, Settings, LogOut, FlaskConical, ShieldCheck, Tag,
+  Clock, ChevronLeft, ChevronRight
 } from 'lucide-react';
 
 const navItems = [
   { label: 'MENU UTAMA', type: 'section' },
-  { icon: LayoutDashboard, label: 'Dashboard',  href: '/dashboard' },
-  { icon: ShoppingCart,   label: 'Kasir',       href: '/kasir' },
+  { icon: LayoutDashboard, label: 'Dashboard',   href: '/dashboard' },
+  { icon: ShoppingCart,    label: 'Kasir',        href: '/kasir' },
+  { icon: Clock,           label: 'Shift Kasir',  href: '/shift' },
   { label: 'MANAJEMEN', type: 'section' },
-  { icon: Package,        label: 'Produk',      href: '/produk' },
-  { icon: FlaskConical,   label: 'Inventori BOM', href: '/inventori' },
-  { icon: Tag,            label: 'Diskon',      href: '/diskon' },
-  { icon: BarChart3,      label: 'Laporan',     href: '/laporan' },
+  { icon: Package,         label: 'Produk',       href: '/produk' },
+  { icon: FlaskConical,    label: 'Inventori BOM', href: '/inventori' },
+  { icon: Tag,             label: 'Diskon',       href: '/diskon' },
+  { icon: BarChart3,       label: 'Laporan',      href: '/laporan' },
   { label: 'PELANGGAN & TIM', type: 'section' },
-  { icon: Users,          label: 'Pelanggan',   href: '/pelanggan' },
-  { icon: UserCog,        label: 'Karyawan',    href: '/karyawan' },
+  { icon: Users,           label: 'Pelanggan',    href: '/pelanggan' },
+  { icon: UserCog,         label: 'Karyawan',     href: '/karyawan' },
   { label: 'LAINNYA', type: 'section' },
-  { icon: Settings,       label: 'Pengaturan',  href: '/pengaturan' },
+  { icon: Settings,        label: 'Pengaturan',   href: '/pengaturan' },
 ];
 
-export default function Sidebar({ user: userProp, mobileOpen }) {
+export default function Sidebar({ user: userProp, mobileOpen, collapsed, onCollapseToggle }) {
   const pathname = usePathname();
   const router = useRouter();
   const [user, setUser] = useState(userProp || null);
@@ -44,11 +46,18 @@ export default function Sidebar({ user: userProp, mobileOpen }) {
   }
 
   return (
-    <aside className={`sidebar${mobileOpen ? ' mobile-open' : ''}`}>
+    <aside className={`sidebar${mobileOpen ? ' mobile-open' : ''}${collapsed ? ' collapsed' : ''}`} style={{ position: 'relative' }}>
+      {/* Collapse toggle button — desktop only */}
+      {onCollapseToggle && (
+        <button className="sidebar-collapse-btn" onClick={onCollapseToggle} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+          {collapsed ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+        </button>
+      )}
+
       <div className="sidebar-logo">
         <div className="brand">
           <img src="/logo.png" alt="Welasih" className="brand-logo-img" />
-          <div>
+          <div className="brand-text">
             <div className="brand-name">Welasih</div>
             <div className="brand-sub">Point of Sale System</div>
           </div>
@@ -62,9 +71,10 @@ export default function Sidebar({ user: userProp, mobileOpen }) {
           const active = pathname === item.href || pathname.startsWith(item.href + '/');
           return (
             <a key={item.href} href={item.href} className={`nav-item${active ? ' active' : ''}`}
-              onClick={e => { e.preventDefault(); router.push(item.href); }}>
+              onClick={e => { e.preventDefault(); router.push(item.href); }}
+              title={collapsed ? item.label : undefined}>
               <Icon className="nav-icon" size={18} />
-              {item.label}
+              <span className="nav-item-label">{item.label}</span>
             </a>
           );
         })}
@@ -82,11 +92,11 @@ export default function Sidebar({ user: userProp, mobileOpen }) {
           <div className="user-avatar" style={{ background: ROLE_COLOR[role] || ROLE_COLOR.cashier }}>
             {user?.name?.charAt(0)?.toUpperCase() || 'U'}
           </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="user-info-text">
             <div className="user-name">{user?.name || 'User'}</div>
             <div className="user-role">@{user?.username || '—'}</div>
           </div>
-          <LogOut size={16} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+          <LogOut size={16} className="logout-icon" style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
         </div>
       </div>
     </aside>

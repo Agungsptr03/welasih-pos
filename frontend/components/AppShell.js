@@ -20,13 +20,14 @@ const PAGE_META = {
   '/pelanggan':  { title: 'Pelanggan',          subtitle: 'Database & loyalitas pelanggan' },
   '/karyawan':   { title: 'Karyawan',           subtitle: 'Manajemen tim Welasih' },
   '/pengaturan': { title: 'Pengaturan',         subtitle: 'Konfigurasi bisnis' },
+  '/shift':      { title: 'Shift Kasir',        subtitle: 'Dashboard shift & kelola pengeluaran' },
 };
 
 function ForbiddenPage({ role }) {
   const router = useRouter();
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '60vh', gap: 16, textAlign: 'center' }}>
-      <div style={{ width: 72, height: 72, borderRadius: '50%', background: 'rgba(184,64,64,0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div style={{ width: 72, height: 72, borderRadius: '50%', background: 'rgba(220,38,38,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <ShieldOff size={36} color="var(--danger)" />
       </div>
       <div style={{ fontSize: 22, fontWeight: 800 }}>Akses Ditolak</div>
@@ -46,6 +47,32 @@ export default function AppShell({ children }) {
   const [ready, setReady] = useState(false);
   const [user, setUser] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [theme, setTheme] = useState('light');
+
+  // Initialize theme & sidebar state from localStorage
+  useEffect(() => {
+    const saved = localStorage.getItem('welasih_theme') || 'light';
+    setTheme(saved);
+    document.documentElement.setAttribute('data-theme', saved);
+    const sc = localStorage.getItem('welasih_sidebar_collapsed');
+    if (sc === 'true') setSidebarCollapsed(true);
+  }, []);
+
+  function toggleTheme() {
+    const next = theme === 'light' ? 'dark' : 'light';
+    setTheme(next);
+    localStorage.setItem('welasih_theme', next);
+    document.documentElement.setAttribute('data-theme', next);
+  }
+
+  function toggleSidebarCollapse() {
+    setSidebarCollapsed(v => {
+      const next = !v;
+      localStorage.setItem('welasih_sidebar_collapsed', String(next));
+      return next;
+    });
+  }
 
   useEffect(() => {
     const isPublic = PUBLIC_ROUTES.some(r => pathname.startsWith(r));
@@ -76,12 +103,16 @@ export default function AppShell({ children }) {
           className={`sidebar-overlay${sidebarOpen ? ' active' : ''}`}
           onClick={() => setSidebarOpen(false)}
         />
-        <Sidebar user={user} mobileOpen={sidebarOpen} />
+        <Sidebar user={user} mobileOpen={sidebarOpen} collapsed={sidebarCollapsed} onCollapseToggle={toggleSidebarCollapse} />
         <div className="main-area">
           <Topbar
             title={meta.title}
             subtitle={meta.subtitle}
             onHamburger={() => setSidebarOpen(v => !v)}
+            theme={theme}
+            onThemeToggle={toggleTheme}
+            collapsed={sidebarCollapsed}
+            onCollapseToggle={toggleSidebarCollapse}
           />
           <main className="page-content">
             {hasAccess ? children : <ForbiddenPage role={user?.role} />}

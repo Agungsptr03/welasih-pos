@@ -1,5 +1,6 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useRouter } from 'next/navigation';
 import { api, formatCurrency, CATEGORY_EMOJI, getUser } from '@/lib/api';
 import { rawMaterialsStore } from '@/lib/store';
 import { toast } from '@/components/Toast';
@@ -60,8 +61,8 @@ function clearShift() { localStorage.removeItem(SHIFT_KEY); }
 function getHeld() { try { return JSON.parse(localStorage.getItem(HELD_KEY) || '[]'); } catch { return []; } }
 function saveHeld(d) { localStorage.setItem(HELD_KEY, JSON.stringify(d)); }
 
-/* ─ BukaShiftModal ─*/
-function BukaShiftModal({ onConfirm }) {
+/* ─ BukaShiftModal — with back-to-dashboard escape ─*/
+function BukaShiftModal({ onConfirm, onBack }) {
   const [modalKas, setModalKas] = useState('');
   return (
     <div className="shift-modal-overlay">
@@ -79,8 +80,9 @@ function BukaShiftModal({ onConfirm }) {
             </div>
             <div style={{fontSize:12,color:'var(--text-muted)',background:'var(--surface)',borderRadius:8,padding:'10px 14px'}}>💡 Modal awal digunakan untuk rekap kas saat tutup shift.</div>
           </div>
-          <div className="shift-modal-footer">
+          <div className="shift-modal-footer" style={{flexDirection:'column',gap:8}}>
             <button type="submit" className="btn btn-primary btn-block"><DoorOpen size={16}/> Buka Shift & Mulai Transaksi</button>
+            {onBack && <button type="button" className="btn btn-secondary btn-block" onClick={onBack}><LayoutDashboard size={14}/> Kembali ke Dashboard</button>}
           </div>
         </form>
       </div>
@@ -88,211 +90,95 @@ function BukaShiftModal({ onConfirm }) {
   );
 }
 
-/* ─ TutupShiftModal with Petty Cash ─*/
-function TutupShiftModal({ shift, cashSalesTotal, onClose, onConfirm }) {
-  const [step, setStep] = useState('input');
-  const [fisikCash, setFisikCash] = useState('');
-  const [pettyCash, setPettyCash] = useState(shift.pettyCash || []);
-  const [pcDesc, setPcDesc] = useState('');
-  const [pcAmount, setPcAmount] = useState('');
 
-  const totalPetty = pettyCash.reduce((s,p) => s + (p.amount||0), 0);
-  const expectedCash = shift.modalAwal + cashSalesTotal - totalPetty;
-  const fisik = parseRupiah(fisikCash);
-  const diff = fisik - expectedCash;
-  const diffAbs = Math.abs(diff);
-  const diffLabel = diff===0 ? 'PAS ✅' : diff>0 ? `Lebih Rp ${formatCurrency(diffAbs)}` : `Kurang Rp ${formatCurrency(diffAbs)}`;
-  const diffClass = diff===0 ? 'exact' : diff>0 ? 'surplus' : 'deficit';
-  const shiftDuration = shift.openedAt ? Math.round((Date.now()-new Date(shift.openedAt).getTime())/60000) : 0;
+/* ─ OrderOptionsModal — always shown on product click ─*/
+function OrderOptionsModal({ product, onConfirm, onClose }) {
+  const hasVariants = product.variants && product.variants.length > 0;
+  const hasModifiers = product.modifiers && product.modifiers.length > 0;
+  const [selectedVariant, setSelectedVariant] = useState(hasVariants ? null : '__base__');
+  const [selectedMods, setSelectedMods] = useState([]);
+  const [note, setNote] = useState('');
 
-  function addPetty(e) {
-    e.preventDefault();
-    const pcVal = parseRupiah(pcAmount);
-    if (!pcDesc||!pcVal||pcVal<=0){toast('Isi deskripsi & nominal!','error');return;}
-    const updated = [...pettyCash, {id:Date.now(),desc:pcDesc,amount:pcVal}];
-    setPettyCash(updated);
-    const updShift = {...shift, pettyCash:updated};
-    saveShift(updShift);
-    setPcDesc(''); setPcAmount('');
+  const basePrice = selectedVariant && selectedVariant !== '__base__' ? selectedVariant.price : product.price;
+  const modTotal = selectedMods.reduce((s,m) => s + (m.priceAdj||0), 0);
+  const totalPrice = basePrice + modTotal;
+
+  function toggleMod(mod) {
+    setSelectedMods(prev => prev.find(m=>m.id===mod.id) ? prev.filter(m=>m.id!==mod.id) : [...prev, mod]);
+  }
+
+  function handleAdd() {
+    if (hasVariants && !selectedVariant) { toast('Pilih varian terlebih dahulu!','error'); return; }
+    const variant = selectedVariant === '__base__' ? null : selectedVariant;
+    onConfirm({ variant, modifiers: selectedMods, note: note.trim() });
   }
 
   return (
-    <div className="shift-modal-overlay">
-      <div className="shift-modal" style={{maxWidth:500}}>
-        {step==='input' ? (
-          <>
-            <div className="shift-modal-header">
-              <span className="shift-modal-icon">🔐</span>
-              <div className="shift-modal-title">Tutup Shift</div>
-              <div className="shift-modal-sub">Catat pengeluaran & hitung kas sebelum tutup.</div>
-            </div>
-            <div className="shift-modal-body">
-              {/* Petty Cash */}
-              <div style={{marginBottom:16,background:'var(--surface)',borderRadius:10,padding:14}}>
-                <div style={{fontWeight:700,fontSize:13,marginBottom:10,display:'flex',alignItems:'center',gap:6}}><Wallet size={14}/> Pengeluaran Dadakan</div>
-                {pettyCash.length>0 && pettyCash.map(p=>(
-                  <div key={p.id} style={{display:'flex',justifyContent:'space-between',fontSize:12,marginBottom:4,color:'var(--text-muted)'}}>
-                    <span>• {p.desc}</span><span style={{color:'var(--danger)',fontWeight:700}}>-{formatCurrency(p.amount)}</span>
-                  </div>
-                ))}
-                <form onSubmit={addPetty} style={{display:'grid',gridTemplateColumns:'1fr 120px auto',gap:6,marginTop:8,alignItems:'flex-end'}}>
-                  <input className="form-control" value={pcDesc} onChange={e=>setPcDesc(e.target.value)} placeholder="Deskripsi" style={{fontSize:12}} />
-                  <input className="form-control" type="text" inputMode="numeric" value={pcAmount} onChange={e=>setPcAmount(formatInputRupiah(e.target.value))} placeholder="Rp" style={{fontSize:12}} />
-                  <button type="submit" className="btn btn-secondary btn-sm" style={{height:38}}><Plus size={14}/></button>
-                </form>
-                {totalPetty>0 && <div style={{marginTop:8,fontSize:12,color:'var(--danger)',fontWeight:700}}>Total Pengeluaran: -{formatCurrency(totalPetty)}</div>}
-              </div>
-              <div className="form-group">
-                <label className="form-label">Total Uang Fisik di Laci (Rp)</label>
-                <input className="form-control" type="text" inputMode="numeric" value={fisikCash} onChange={e=>setFisikCash(formatInputRupiah(e.target.value))} placeholder="Hitung & masukkan total uang fisik" style={{fontSize:20,fontWeight:700,textAlign:'right'}} autoFocus required />
-              </div>
-            </div>
-            <div className="shift-modal-footer">
-              <button type="button" className="btn btn-secondary" style={{flex:1}} onClick={onClose}>Batal</button>
-              <button type="button" className="btn btn-primary" style={{flex:2}} onClick={()=>{ if(!fisikCash)return; setStep('recap'); }}>Lihat Rekap</button>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="shift-modal-header">
-              <span className="shift-modal-icon">📊</span>
-              <div className="shift-modal-title">Rekap Tutup Shift</div>
-              <div className="shift-modal-sub">Durasi shift: {shiftDuration} menit</div>
-            </div>
-            <div className="shift-modal-body">
-              <div className="shift-recap-row"><span className="shift-recap-label">Modal Awal</span><span className="shift-recap-value">{formatCurrency(shift.modalAwal)}</span></div>
-              <div className="shift-recap-row"><span className="shift-recap-label">Penjualan Tunai</span><span className="shift-recap-value" style={{color:'var(--success)'}}>+{formatCurrency(cashSalesTotal)}</span></div>
-              {totalPetty>0 && <div className="shift-recap-row"><span className="shift-recap-label">Pengeluaran Dadakan</span><span className="shift-recap-value" style={{color:'var(--danger)'}}>-{formatCurrency(totalPetty)}</span></div>}
-              <div className="shift-recap-row" style={{borderTop:'2px solid var(--border)',marginTop:8,paddingTop:12}}>
-                <span className="shift-recap-label" style={{fontWeight:700,color:'var(--text)'}}>Kas Seharusnya</span>
-                <span className="shift-recap-value" style={{color:'var(--primary)',fontSize:18}}>{formatCurrency(expectedCash)}</span>
-              </div>
-              <div className="shift-recap-row"><span className="shift-recap-label">Uang Fisik (Kasir)</span><span className="shift-recap-value">{formatCurrency(fisik)}</span></div>
-              <div style={{marginTop:16,background:'var(--surface)',borderRadius:10,padding:16,textAlign:'center'}}>
-                <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:8}}>SELISIH KAS</div>
-                <div className={`shift-recap-diff ${diffClass}`}>{diffLabel}</div>
-              </div>
-              {diff!==0 && <div style={{marginTop:12,fontSize:12,color:'var(--text-muted)',background:'var(--surface)',borderRadius:8,padding:'10px 14px'}}>{diff<0 ? '⚠️ Kas kurang. Laporkan ke supervisor.' : '💡 Kas lebih. Setor selisih ke supervisor.'}</div>}
-            </div>
-            <div className="shift-modal-footer">
-              <button className="btn btn-secondary" style={{flex:1}} onClick={()=>setStep('input')}>← Kembali</button>
-              <button className="btn btn-primary" style={{flex:2}} onClick={()=>onConfirm({fisik,expectedCash,diff,pettyCash})}><DoorClosed size={16}/> Tutup Shift</button>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/* ─ ShiftDashboardModal ─*/
-function ShiftDashboardModal({ shift, cashSalesTotal, totalTransactions, onClose, onTutup }) {
-  const shiftDur = shift.openedAt ? Math.round((Date.now()-new Date(shift.openedAt).getTime())/60000) : 0;
-  const pettyCash = shift.pettyCash||[];
-  const totalPetty = pettyCash.reduce((s,p)=>s+(p.amount||0),0);
-  return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal" style={{maxWidth:460}} onClick={e=>e.stopPropagation()}>
-        <div className="modal-header"><div className="modal-title"><LayoutDashboard size={16} style={{verticalAlign:'middle',marginRight:8}}/>Manajemen Shift</div><button className="modal-close" onClick={onClose}><X size={16}/></button></div>
-        <div className="modal-body">
-          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginBottom:16}}>
-            {[
-              ['👤 Kasir',shift.cashierName||'—'],
-              ['⏱️ Durasi',`${shiftDur} menit`],
-              ['💰 Modal Awal',formatCurrency(shift.modalAwal)],
-              ['🧾 Transaksi',`${totalTransactions} order`],
-              ['📈 Penjualan Tunai',formatCurrency(cashSalesTotal)],
-              ['💸 Pengeluaran',`-${formatCurrency(totalPetty)}`],
-            ].map(([l,v])=>(
-              <div key={l} style={{background:'var(--surface)',borderRadius:8,padding:'10px 14px'}}>
-                <div style={{fontSize:11,color:'var(--text-muted)'}}>{l}</div>
-                <div style={{fontWeight:700,fontSize:15,marginTop:2}}>{v}</div>
+      <div className="modal" style={{maxWidth:440}} onClick={e=>e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title">{CATEGORY_EMOJI[product.category]||'☕'} {product.name}</div>
+          <button className="modal-close" onClick={onClose}><X size={16}/></button>
+        </div>
+        <div className="modal-body" style={{display:'flex',flexDirection:'column',gap:16}}>
+          {/* Variant Selection */}
+          {hasVariants && (
+            <div>
+              <div style={{fontSize:13,fontWeight:600,color:'var(--text-muted)',marginBottom:8}}>Pilih Varian:</div>
+              <div className="variant-grid">
+                {product.variants.map(v => (
+                  <button key={v.name} className={`variant-btn${selectedVariant===v?' selected':''}`} onClick={()=>setSelectedVariant(v)}>
+                    <span className="variant-icon">{v.name==='Hot'?'☕':'🧊'}</span>
+                    <div className="variant-name">{v.name}</div>
+                    <div className="variant-price">{formatCurrency(v.price)}</div>
+                  </button>
+                ))}
               </div>
-            ))}
-          </div>
-          <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:4,fontWeight:600}}>Mulai Shift:</div>
-          <div style={{fontSize:13,marginBottom:16}}>{shift.openedAt ? new Date(shift.openedAt).toLocaleString('id-ID') : '—'}</div>
-          {pettyCash.length>0 && (
-            <div style={{background:'var(--surface)',borderRadius:8,padding:12}}>
-              <div style={{fontWeight:700,fontSize:12,marginBottom:8}}>Pengeluaran Dadakan:</div>
-              {pettyCash.map(p=>(
-                <div key={p.id} style={{display:'flex',justifyContent:'space-between',fontSize:12,marginBottom:4}}>
-                  <span>{p.desc}</span><span style={{color:'var(--danger)',fontWeight:600}}>-{formatCurrency(p.amount)}</span>
-                </div>
-              ))}
             </div>
           )}
+
+          {/* Modifier Selection */}
+          {hasModifiers && (
+            <div>
+              <div style={{fontSize:13,fontWeight:600,color:'var(--text-muted)',marginBottom:8}}>Kustomisasi (opsional):</div>
+              <div style={{display:'flex',flexDirection:'column',gap:6}}>
+                {product.modifiers.map(mod => {
+                  const isOn = !!selectedMods.find(m=>m.id===mod.id);
+                  return (
+                    <button key={mod.id} onClick={()=>toggleMod(mod)} style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 14px',borderRadius:8,border:`2px solid ${isOn?'var(--primary)':'var(--border)'}`,background:isOn?'var(--primary-light)':'var(--surface)',cursor:'pointer',transition:'all 0.2s'}}>
+                      <span style={{fontWeight:600,color:isOn?'var(--primary)':'var(--text)',fontSize:13}}>{mod.name}</span>
+                      <span style={{fontSize:12,color:isOn?'var(--primary)':'var(--text-muted)',fontWeight:700}}>{mod.priceAdj>0?`+${formatCurrency(mod.priceAdj)}`:mod.priceAdj<0?`-${formatCurrency(Math.abs(mod.priceAdj))}`:'Gratis'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Order Note */}
+          <div>
+            <div style={{fontSize:13,fontWeight:600,color:'var(--text-muted)',marginBottom:8}}>📝 Catatan Pesanan:</div>
+            <textarea className="form-control" value={note} onChange={e=>setNote(e.target.value)} placeholder="Contoh: less sugar, extra hot, tanpa es..." rows={2} style={{minHeight:60,fontSize:13}} />
+          </div>
+
+          {/* Price Summary */}
+          <div style={{padding:'12px 16px',background:'var(--surface)',borderRadius:8,display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+            <span style={{fontWeight:600,color:'var(--text-muted)',fontSize:13}}>Harga:</span>
+            <span style={{fontWeight:800,fontSize:20,color:'var(--primary)'}}>{(hasVariants && !selectedVariant) ? '—' : formatCurrency(totalPrice)}</span>
+          </div>
         </div>
         <div className="modal-footer">
-          <button className="btn btn-secondary" onClick={onClose}>Tutup</button>
-          <button className="btn btn-danger" onClick={onTutup}><DoorClosed size={14}/> Tutup Shift</button>
+          <button className="btn btn-secondary" onClick={onClose}>Batal</button>
+          <button className="btn btn-primary" onClick={handleAdd} disabled={hasVariants && !selectedVariant}>
+            <ShoppingCart size={14}/> Tambah ke Keranjang
+          </button>
         </div>
       </div>
     </div>
   );
 }
 
-/* ─ VariantModal ─*/
-function VariantModal({ product, onSelect, onClose }) {
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal" style={{maxWidth:380}} onClick={e=>e.stopPropagation()}>
-        <div className="modal-header"><div className="modal-title">{CATEGORY_EMOJI[product.category]||'☕'} {product.name}</div><button className="modal-close" onClick={onClose}><X size={16}/></button></div>
-        <div className="modal-body">
-          <p style={{fontSize:13,color:'var(--text-muted)',marginBottom:16}}>Pilih varian minuman:</p>
-          <div className="variant-grid">
-            {product.variants.map(v=>(
-              <button key={v.name} className="variant-btn" onClick={()=>onSelect(v)}>
-                <span className="variant-icon">{v.name==='Hot'?'☕':'🧊'}</span>
-                <div className="variant-name">{v.name}</div>
-                <div className="variant-price">{formatCurrency(v.price)}</div>
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/* ─ ModifierModal ─*/
-function ModifierModal({ product, variant, onConfirm, onClose }) {
-  const modifiers = product.modifiers || [];
-  const [selected, setSelected] = useState([]);
-  function toggle(mod) {
-    setSelected(prev => prev.find(m=>m.id===mod.id) ? prev.filter(m=>m.id!==mod.id) : [...prev, mod]);
-  }
-  const basePrice = variant ? variant.price : product.price;
-  const modTotal = selected.reduce((s,m)=>s+(m.priceAdj||0),0);
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal" style={{maxWidth:420}} onClick={e=>e.stopPropagation()}>
-        <div className="modal-header"><div className="modal-title">✨ Kustomisasi — {variant?`${product.name} (${variant.name})`:product.name}</div><button className="modal-close" onClick={onClose}><X size={16}/></button></div>
-        <div className="modal-body">
-          <p style={{fontSize:13,color:'var(--text-muted)',marginBottom:12}}>Pilih modifier (opsional):</p>
-          <div style={{display:'flex',flexDirection:'column',gap:8}}>
-            {modifiers.map(mod=>{
-              const isOn = !!selected.find(m=>m.id===mod.id);
-              return (
-                <button key={mod.id} onClick={()=>toggle(mod)} style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'12px 16px',borderRadius:10,border:`2px solid ${isOn?'var(--primary)':'var(--border)'}`,background:isOn?'var(--primary-light)':'var(--surface)',cursor:'pointer',transition:'all 0.2s'}}>
-                  <span style={{fontWeight:600,color:isOn?'var(--primary)':'var(--text)'}}>{mod.name}</span>
-                  <span style={{fontSize:13,color:isOn?'var(--primary)':'var(--text-muted)',fontWeight:700}}>{mod.priceAdj>0?`+${formatCurrency(mod.priceAdj)}`:mod.priceAdj<0?`-${formatCurrency(Math.abs(mod.priceAdj))}`:'Gratis'}</span>
-                </button>
-              );
-            })}
-          </div>
-          <div style={{marginTop:16,padding:'12px 16px',background:'var(--surface)',borderRadius:8,display:'flex',justifyContent:'space-between',fontWeight:700}}>
-            <span>Total Harga:</span><span style={{color:'var(--primary)',fontSize:18}}>{formatCurrency(basePrice+modTotal)}</span>
-          </div>
-        </div>
-        <div className="modal-footer">
-          <button className="btn btn-secondary" onClick={()=>onConfirm([])}>Lewati</button>
-          <button className="btn btn-primary" onClick={()=>onConfirm(selected)}>Tambah ke Keranjang</button>
-        </div>
-      </div>
-    </div>
-  );
-}
+/* - SplitPaymentModal -*/
 
 /* ─ SplitPaymentModal ─*/
 function SplitPaymentModal({ total, onConfirm, onClose }) {
@@ -424,19 +310,14 @@ export default function KasirPage() {
   const [, setRawTick] = useState(0);
   const [showMobileCart, setShowMobileCart] = useState(false);
   const [shift, setShift] = useState(null);
-  const [showTutupShift, setShowTutupShift] = useState(false);
-  const [showShiftDash, setShowShiftDash] = useState(false);
-  const [variantProduct, setVariantProduct] = useState(null);
-  const [modifierState, setModifierState] = useState(null); // {product, variant}
+  const [orderOptionsProduct, setOrderOptionsProduct] = useState(null);
   const [showHoldModal, setShowHoldModal] = useState(false);
   const [showRecallModal, setShowRecallModal] = useState(false);
   const [heldOrders, setHeldOrders] = useState([]);
   const [showSplitPayment, setShowSplitPayment] = useState(false);
   const [splitPayments, setSplitPayments] = useState([]);
-  const [shiftTransactions, setShiftTransactions] = useState(0);
   const [taxRate, setTaxRate] = useState(0.11);
-  const [noteEditKey, setNoteEditKey] = useState(null);
-  const [noteText, setNoteText] = useState('');
+  const kasirRouter = useRouter();
 
   const isMember = !!selectedCustomer;
 
@@ -472,46 +353,18 @@ export default function KasirPage() {
     saveShift(ns); setShift(ns);
     toast(`Shift dibuka. Modal: ${formatCurrency(modalAwal)}`, 'success');
   }
-  function handleTutupShift({ fisik, expectedCash, diff, pettyCash }) {
-    clearShift(); setShift(null); setShowTutupShift(false); setShowShiftDash(false); setCart([]);
-    toast(`Shift ditutup. Selisih: ${diff>=0?'+':''}${formatCurrency(diff)}`, diff===0?'success':diff>0?'info':'error');
-  }
-  function getCashSalesTotal() {
-    if (!shift) return 0;
-    try {
-      const orders = JSON.parse(localStorage.getItem('welasih_orders')||'[]');
-      return orders.filter(o=>o.createdAt>=shift.openedAt && o.paymentMethod==='Tunai').reduce((s,o)=>s+o.total,0);
-    } catch { return 0; }
-  }
-  function getShiftTransactions() {
-    if (!shift) return 0;
-    try {
-      const orders = JSON.parse(localStorage.getItem('welasih_orders')||'[]');
-      return orders.filter(o=>o.createdAt>=shift.openedAt).length;
-    } catch { return 0; }
-  }
 
-  /* ─ Product/Cart ─*/
+  /* ─ Product/Cart — ALWAYS open OrderOptionsModal ─*/
   function handleProductClick(product) {
-    if (product.variants && product.variants.length>0) { setVariantProduct(product); return; }
-    const hasMods = product.modifiers && product.modifiers.length>0;
-    if (hasMods) { setModifierState({product, variant:null}); return; }
-    addToCart(product, null, []);
+    setOrderOptionsProduct(product);
   }
-  function handleVariantSelect(variant) {
-    const product = variantProduct;
-    setVariantProduct(null);
-    const hasMods = product.modifiers && product.modifiers.length>0;
-    if (hasMods) { setModifierState({product, variant}); return; }
-    addToCart(product, variant, []);
-  }
-  function handleModifierConfirm(selectedMods) {
-    const {product, variant} = modifierState;
-    setModifierState(null);
-    addToCart(product, variant, selectedMods);
+  function handleOrderOptionsConfirm({ variant, modifiers, note }) {
+    const product = orderOptionsProduct;
+    setOrderOptionsProduct(null);
+    addToCart(product, variant, modifiers, note);
   }
 
-  function addToCart(product, variant, selectedMods) {
+  function addToCart(product, variant, selectedMods, note) {
     const recipe = variant ? variant.recipe : (product.recipe||[]);
     // Apply modifier recipe adjustments
     const finalRecipe = [...recipe];
@@ -543,7 +396,7 @@ export default function KasirPage() {
     setCart(prev => {
       const ex = prev.find(i=>i.cartKey===cartKey);
       if (ex) { const nq=ex.qty+1; return prev.map(i=>i.cartKey===cartKey?{...i,qty:nq,subtotal:nq*effectivePrice}:i); }
-      return [...prev, { cartKey, productId:product.id, variantName:variant?.name||null, name:`${variant?`${product.name} (${variant.name})`:product.name}${modLabel}`, price, variantPrice:variant?variant.price:undefined, effectivePrice, modifierAdj:modAdj, discountAmount:disc.amount, discountLabel:disc.label, discountName:disc.name, qty:1, subtotal:effectivePrice, category:product.category, recipe:finalRecipe }];
+      return [...prev, { cartKey, productId:product.id, variantName:variant?.name||null, name:`${variant?`${product.name} (${variant.name})`:product.name}${modLabel}`, price, variantPrice:variant?variant.price:undefined, effectivePrice, modifierAdj:modAdj, discountAmount:disc.amount, discountLabel:disc.label, discountName:disc.name, qty:1, subtotal:effectivePrice, category:product.category, recipe:finalRecipe, note:note||'' }];
     });
   }
 
@@ -556,16 +409,7 @@ export default function KasirPage() {
   }
   function removeItem(cartKey) { setCart(prev=>prev.filter(i=>i.cartKey!==cartKey)); }
 
-  /* ─ Cart Notes ─*/
-  function openNoteEditor(cartKey) {
-    const item = cart.find(i=>i.cartKey===cartKey);
-    setNoteEditKey(cartKey);
-    setNoteText(item?.note || '');
-  }
-  function saveNote() {
-    setCart(prev=>prev.map(i=>i.cartKey===noteEditKey?{...i,note:noteText.trim()}:i));
-    setNoteEditKey(null); setNoteText('');
-  }
+
 
   /* ─ Totals ─*/
   const subtotalBase = cart.reduce((s,i)=>s+i.subtotal,0);
@@ -631,9 +475,8 @@ export default function KasirPage() {
 
   const filteredCustomers = customers.filter(c=>!customerSearch||c.name.toLowerCase().includes(customerSearch.toLowerCase())||(c.phone||'').includes(customerSearch)).slice(0,6);
 
-  if (!shift) return <BukaShiftModal onConfirm={handleBukaShift}/>;
+  if (!shift) return <BukaShiftModal onConfirm={handleBukaShift} onBack={()=>kasirRouter.push('/dashboard')}/>;
 
-  const cashSalesTotal = getCashSalesTotal();
 
   /* ─ Cart Panel ─*/
   const CartPanel = (
@@ -667,7 +510,7 @@ export default function KasirPage() {
           <button onClick={()=>setShowRecallModal(true)} className="btn btn-secondary btn-sm" style={{flex:1,fontSize:11,position:'relative'}}>
             <List size={12}/> Tagihan {heldOrders.length>0&&<span style={{background:'var(--primary)',color:'white',borderRadius:10,padding:'0 5px',fontSize:10,fontWeight:800,marginLeft:4}}>{heldOrders.length}</span>}
           </button>
-          <button onClick={()=>setShowShiftDash(true)} className="btn btn-secondary btn-sm" style={{flex:1,fontSize:11}}><LayoutDashboard size={12}/> Shift</button>
+          <button onClick={()=>kasirRouter.push('/shift')} className="btn btn-secondary btn-sm" style={{flex:1,fontSize:11}}><Clock size={12}/> Shift</button>
         </div>
       </div>
 
@@ -680,9 +523,8 @@ export default function KasirPage() {
               <div style={{flex:1,minWidth:0}}>
                 <div className="cart-item-name">{item.name}</div>
                 <div className="cart-item-price">{formatCurrency(item.effectivePrice)}{item.discountAmount>0&&<span style={{color:'var(--success)',marginLeft:6,fontSize:11}}>-{item.discountLabel}</span>}</div>
-                {item.note && <div style={{fontSize:11,fontStyle:'italic',color:'var(--text-muted)',marginTop:2}}>📝 {item.note}</div>}
+                {item.note && <div className="cart-item-note">📝 {item.note}</div>}
               </div>
-              <button onClick={()=>openNoteEditor(item.cartKey)} style={{background:'none',border:'none',cursor:'pointer',padding:4,fontSize:14,color:'var(--text-dim)'}} title="Catatan">📝</button>
               <div className="qty-control">
                 <button className="qty-btn" onClick={()=>updateQty(item.cartKey,-1)}><Minus size={12}/></button>
                 <span className="qty-value">{item.qty}</span>
@@ -690,13 +532,6 @@ export default function KasirPage() {
               </div>
               <div className="cart-item-total">{formatCurrency(item.subtotal)}</div>
               <button className="cart-remove" onClick={()=>removeItem(item.cartKey)}><Trash2 size={14}/></button>
-              {noteEditKey===item.cartKey && (
-                <div style={{width:'100%',display:'flex',gap:6,marginTop:6,paddingLeft:44}}>
-                  <input className="form-control" value={noteText} onChange={e=>setNoteText(e.target.value)} placeholder="Contoh: less sugar, extra hot" style={{fontSize:12,flex:1}} autoFocus onKeyDown={e=>{if(e.key==='Enter')saveNote();}}/>
-                  <button className="btn btn-primary btn-sm" onClick={saveNote} style={{fontSize:11}}>Simpan</button>
-                  <button className="btn btn-secondary btn-sm" onClick={()=>setNoteEditKey(null)} style={{fontSize:11}}>Batal</button>
-                </div>
-              )}
             </div>
           ))}
         </div>}
@@ -720,11 +555,7 @@ export default function KasirPage() {
         {isMember && cart.length>0 && <div style={{fontSize:12,color:'var(--accent)',textAlign:'right',marginBottom:4}}>+{earnedPoints} poin akan diperoleh</div>}
         <div className="summary-row total"><span>Total</span><span>{formatCurrency(total)}</span></div>
         <button className="pay-btn" disabled={cart.length===0} onClick={()=>setShowPayment(true)}>💳 Proses Pembayaran</button>
-        <button onClick={()=>setShowTutupShift(true)} style={{width:'100%',marginTop:8,padding:'10px',background:'none',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-muted)',cursor:'pointer',fontSize:13,display:'flex',alignItems:'center',justifyContent:'center',gap:6,transition:'all 0.2s'}}
-          onMouseEnter={e=>{e.currentTarget.style.borderColor='var(--danger)';e.currentTarget.style.color='var(--danger)';}}
-          onMouseLeave={e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.color='var(--text-muted)';}}>
-          <DoorClosed size={14}/> Tutup Shift
-        </button>
+
       </div>
     </div>
   );
@@ -842,19 +673,13 @@ export default function KasirPage() {
               <div className="summary-row"><span>Pajak ({taxPercent}%)</span><span>{formatCurrency(tax)}</span></div>
               <div className="summary-row total"><span>Total</span><span>{formatCurrency(total)}</span></div>
               <button className="pay-btn" disabled={cart.length===0} onClick={()=>{setShowMobileCart(false);setShowPayment(true);}}>💳 Proses Pembayaran</button>
-              <button onClick={()=>{setShowMobileCart(false);setShowTutupShift(true);}} style={{width:'100%',marginTop:8,padding:'10px',background:'none',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-muted)',cursor:'pointer',fontSize:13}}>
-                <DoorClosed size={14} style={{verticalAlign:'middle',marginRight:4}}/> Tutup Shift
-              </button>
             </div>
           </div>
         </div>
       )}
 
       {/* MODALS */}
-      {variantProduct&&<VariantModal product={variantProduct} onSelect={handleVariantSelect} onClose={()=>setVariantProduct(null)}/>}
-      {modifierState&&<ModifierModal product={modifierState.product} variant={modifierState.variant} onConfirm={handleModifierConfirm} onClose={()=>setModifierState(null)}/>}
-      {showTutupShift&&<TutupShiftModal shift={shift} cashSalesTotal={cashSalesTotal} onClose={()=>setShowTutupShift(false)} onConfirm={handleTutupShift}/>}
-      {showShiftDash&&<ShiftDashboardModal shift={shift} cashSalesTotal={cashSalesTotal} totalTransactions={getShiftTransactions()} onClose={()=>setShowShiftDash(false)} onTutup={()=>{setShowShiftDash(false);setShowTutupShift(true);}}/>}
+      {orderOptionsProduct&&<OrderOptionsModal product={orderOptionsProduct} onConfirm={handleOrderOptionsConfirm} onClose={()=>setOrderOptionsProduct(null)}/>}
       {showHoldModal&&<HoldOrderModal cart={cart} orderType={orderType} onConfirm={handleHold} onClose={()=>setShowHoldModal(false)}/>}
       {showRecallModal&&<RecallOrderModal held={heldOrders} onRecall={handleRecall} onDelete={handleDeleteHeld} onClose={()=>setShowRecallModal(false)}/>}
       {showSplitPayment&&<SplitPaymentModal total={total} onConfirm={splits=>{setSplitPayments(splits);handlePayment(splits);}} onClose={()=>setShowSplitPayment(false)}/>}

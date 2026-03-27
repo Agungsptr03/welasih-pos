@@ -10,6 +10,7 @@ export const ROLES = {
 export const ROUTE_ACCESS = {
   '/dashboard':  ['admin'],
   '/kasir':      ['admin', 'cashier'],
+  '/shift':      ['admin', 'cashier'],
   '/produk':     ['admin'],
   '/inventori':  ['admin', 'cashier'],   // kasir dapat akses inventori
   '/laporan':    ['admin'],

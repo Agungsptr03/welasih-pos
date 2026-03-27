@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
-import { Bell, X, Menu } from 'lucide-react';
+import { Bell, X, Menu, Sun, Moon, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { api } from '@/lib/api';
 
 function useNotifications() {
@@ -9,7 +9,6 @@ function useNotifications() {
   async function build() {
     const items = [];
     try {
-      // Low-stock from raw materials
       const rawMaterials = await api.getRawMaterials?.() || [];
       const lowStock = rawMaterials.filter(m => m.stock > 0 && m.stock < m.minStock);
       const outOfStock = rawMaterials.filter(m => m.stock <= 0);
@@ -19,12 +18,10 @@ function useNotifications() {
       if (lowStock.length > 0) {
         items.push({ id: 'low', icon: '⚠️', type: 'warning', text: `${lowStock.length} bahan baku stok menipis: ${lowStock.slice(0,2).map(m=>`${m.name} (${m.stock} ${m.unit})`).join(', ')}`, time: 'Sekarang' });
       }
-      // Expiring discounts (expire in 3 days)
       const discounts = await api.getDiscounts?.() || [];
       const today = new Date().toISOString().split('T')[0];
       const expiringSoon = discounts.filter(d => d.isActive && d.endDate >= today && Math.ceil((new Date(d.endDate) - new Date()) / 86400000) <= 3);
       expiringSoon.forEach(d => items.push({ id: `disc-${d.id}`, icon: '🏷️', type: 'info', text: `Diskon "${d.name}" berakhir dalam ${Math.ceil((new Date(d.endDate) - new Date()) / 86400000)} hari`, time: 'Informasi' }));
-      // Daily summary (if orders today)
       const orders = await api.getOrders({ limit: 100 });
       const todayOrders = orders.filter(o => o.createdAt?.startsWith(today));
       if (todayOrders.length > 0) {
@@ -44,10 +41,10 @@ function useNotifications() {
   return [notifs, setNotifs];
 }
 
-export default function Topbar({ title, subtitle, onHamburger }) {
+export default function Topbar({ title, subtitle, onHamburger, theme, onThemeToggle, collapsed, onCollapseToggle }) {
   const [time, setTime] = useState('');
   const [showNotif, setShowNotif] = useState(false);
-  const [readCount, setReadCount] = useState(0); // count of notifs already "read"
+  const [readCount, setReadCount] = useState(0);
   const notifRef = useRef(null);
   const [notifications, setNotifications] = useNotifications();
 
@@ -67,31 +64,31 @@ export default function Topbar({ title, subtitle, onHamburger }) {
     return () => document.removeEventListener('mousedown', handleClick);
   }, []);
 
-  // When new notifications come in beyond what was read, bump the unread count
   useEffect(() => {
-    // if notifications shrink (e.g. read), reset readCount accordingly
     if (readCount > notifications.length) setReadCount(notifications.length);
   }, [notifications]);
 
-  // Unread = total notifs minus ones that were "read" by opening the panel
   const unread = Math.max(0, notifications.length - readCount);
 
   function handleBellClick() {
     const next = !showNotif;
     setShowNotif(next);
-    if (next) {
-      // Mark all as read when panel opens
-      setReadCount(notifications.length);
-    }
+    if (next) setReadCount(notifications.length);
   }
 
   return (
     <div className="topbar">
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        {/* Hamburger — only visible on mobile via CSS */}
+        {/* Hamburger — mobile */}
         <button className="hamburger-btn" onClick={onHamburger} id="hamburger-btn" aria-label="Toggle menu">
           <Menu size={20} />
         </button>
+        {/* Sidebar collapse toggle — desktop */}
+        {onCollapseToggle && (
+          <button className="topbar-btn" onClick={onCollapseToggle} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} style={{ display: 'none' }} id="desktop-collapse-btn">
+            {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          </button>
+        )}
         <div>
           <div className="page-title">{title}</div>
           <div className="breadcrumb">{subtitle}</div>
@@ -99,6 +96,13 @@ export default function Topbar({ title, subtitle, onHamburger }) {
       </div>
       <div className="topbar-right">
         <span className="topbar-time">{time}</span>
+
+        {/* Theme Toggle */}
+        {onThemeToggle && (
+          <button className="topbar-btn" onClick={onThemeToggle} title={theme === 'dark' ? 'Light mode' : 'Dark mode'} id="theme-toggle-btn">
+            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
+        )}
 
         <div ref={notifRef} style={{ position: 'relative' }}>
           <button className="topbar-btn" id="notif-btn" onClick={handleBellClick} title={`${unread} notifikasi`}>

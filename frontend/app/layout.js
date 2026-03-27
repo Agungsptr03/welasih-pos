@@ -12,7 +12,17 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="id">
+    <html lang="id" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: `
+          (function(){
+            try {
+              var t = localStorage.getItem('welasih_theme') || 'light';
+              document.documentElement.setAttribute('data-theme', t);
+            } catch(e){}
+          })();
+        `}} />
+      </head>
       <body className={`${inter.variable} ${satisfy.variable} ${inter.className}`}>
         <AppShell>{children}</AppShell>
       </body>
