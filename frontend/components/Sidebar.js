@@ -1,104 +1,138 @@
-'use client';
+﻿'use client';
 import { useState, useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { getUser, clearSession } from '@/lib/api';
-import { canAccess, ROLE_LABEL, ROLE_COLOR } from '@/lib/rbac';
+import { getUser, clearSession, api } from '@/lib/api';
+import { canAccess } from '@/lib/rbac';
+import { groupQueueTicketsByStation } from '@/lib/orderRouting';
+import AccountProfilePopover from './AccountProfilePopover';
 import {
-  LayoutDashboard, ShoppingCart, Package, BarChart3,
-  Users, UserCog, Settings, LogOut, FlaskConical, ShieldCheck, Tag,
-  Clock, ChevronLeft, ChevronRight
+  Home, ShoppingBag, Coffee, Clock, Utensils, FlaskConical,
+  ReceiptText, TicketPercent, Users, ShieldCheck, Settings, LogOut, UserCog, X,
 } from 'lucide-react';
 
-const navItems = [
-  { label: 'MENU UTAMA', type: 'section' },
-  { icon: LayoutDashboard, label: 'Dashboard',   href: '/dashboard' },
-  { icon: ShoppingCart,    label: 'Kasir',        href: '/kasir' },
-  { icon: Clock,           label: 'Shift Kasir',  href: '/shift' },
-  { label: 'MANAJEMEN', type: 'section' },
-  { icon: Package,         label: 'Produk',       href: '/produk' },
-  { icon: FlaskConical,    label: 'Inventori BOM', href: '/inventori' },
-  { icon: Tag,             label: 'Diskon',       href: '/diskon' },
-  { icon: BarChart3,       label: 'Laporan',      href: '/laporan' },
-  { label: 'PELANGGAN & TIM', type: 'section' },
-  { icon: Users,           label: 'Pelanggan',    href: '/pelanggan' },
-  { icon: UserCog,         label: 'Karyawan',     href: '/karyawan' },
-  { label: 'LAINNYA', type: 'section' },
-  { icon: Settings,        label: 'Pengaturan',   href: '/pengaturan' },
+export const RAIL_ITEMS = [
+  { icon: Home,          label: 'Home',     href: '/dashboard' },
+  { icon: ShoppingBag,   label: 'Kasir',    href: '/kasir' },
+  { icon: Coffee,        label: 'Barista',  href: '/barista', badgeKey: 'queue' },
+  { icon: Clock,         label: 'Shift',    href: '/shift' },
+  { icon: Utensils,      label: 'Menu',     href: '/produk' },
+  { icon: FlaskConical,  label: 'Stok',     href: '/inventori', badgeKey: 'stock' },
+  { icon: ReceiptText,   label: 'Riwayat',  href: '/laporan' },
+  { icon: TicketPercent, label: 'Promo',    href: '/diskon' },
+  { icon: Users,         label: 'Member',   href: '/pelanggan' },
+  { icon: UserCog,       label: 'Staf',     href: '/karyawan' },
+  { icon: ShieldCheck,   label: 'Audit',    href: '/audit' },
+  { icon: Settings,      label: 'Setelan',  href: '/pengaturan' },
 ];
 
-export default function Sidebar({ user: userProp, mobileOpen, collapsed, onCollapseToggle }) {
+export default function Sidebar({ user: userProp }) {
   const pathname = usePathname();
   const router = useRouter();
   const [user, setUser] = useState(userProp || null);
-  useEffect(() => { if (!user) setUser(getUser()); }, []);
+  const [imgErr, setImgErr] = useState(false);
+  const [badges, setBadges] = useState({ queue: 0, stock: 0 });
+  const [activeShift, setActiveShift] = useState(null);
+  const [logoutModal, setLogoutModal] = useState(false);
+
+  useEffect(() => { setUser(userProp || getUser()); }, [userProp]);
+
+  useEffect(() => {
+    async function syncCounts() {
+      try {
+        const u = userProp || getUser();
+        const isAdmin = u?.role === 'admin';
+        const [q, ps, shifts, rms] = await Promise.all([
+          api.getBaristaQueue(),
+          api.getProducts().catch(() => []),
+          api.getShifts(),
+          isAdmin ? api.getRawMaterials() : Promise.resolve([]),
+        ]);
+        const grouped = groupQueueTicketsByStation(q || [], ps || []);
+        const activeQ = grouped.filter(g => g.stage !== 'Selesai').length;
+        const lowS = isAdmin ? (rms || []).filter(m => m.stock < m.minStock).length : 0;
+        setBadges({ queue: activeQ, stock: lowS });
+        setActiveShift((shifts || []).find(s => s.status === 'active') || null);
+      } catch {}
+    }
+    syncCounts();
+    const iv = setInterval(syncCounts, 8000);
+    return () => clearInterval(iv);
+  }, [pathname, userProp]);
 
   const role = user?.role;
+  const visible = RAIL_ITEMS.filter(item => !role || canAccess(role, item.href));
 
-  // Filter: only show accessible nav items, skip empty sections
-  const visibleItems = [];
-  let pendingSection = null;
-  for (const item of navItems) {
-    if (item.type === 'section') { pendingSection = item; continue; }
-    if (!role || canAccess(role, item.href)) {
-      if (pendingSection) { visibleItems.push(pendingSection); pendingSection = null; }
-      visibleItems.push(item);
-    }
+  function confirmLogout() {
+    clearSession();
+    setLogoutModal(false);
+    router.push('/login');
   }
 
   return (
-    <aside className={`sidebar${mobileOpen ? ' mobile-open' : ''}${collapsed ? ' collapsed' : ''}`} style={{ position: 'relative' }}>
-      {/* Collapse toggle button — desktop only */}
-      {onCollapseToggle && (
-        <button className="sidebar-collapse-btn" onClick={onCollapseToggle} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
-          {collapsed ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
-        </button>
+    <>
+      <aside className="slim-rail" aria-label="Navigasi Utama">
+        <div
+          className="rail-brand"
+          onClick={() => router.push(role === 'admin' ? '/dashboard' : '/kasir')}
+          title="Welasih Coffee POS"
+        >
+          {!imgErr ? (
+            <img src="/welasih-logo.jpg" alt="welasih" onError={() => setImgErr(true)} />
+          ) : (
+            <span style={{ color: '#EFE3CA', fontWeight: 800 }}>W</span>
+          )}
+        </div>
+
+        <nav className="rail-nav">
+          {visible.map(item => {
+            const Icon = item.icon;
+            const active = pathname === item.href || pathname.startsWith(item.href + '/');
+            const count = item.badgeKey ? badges[item.badgeKey] : 0;
+            return (
+              <a
+                key={item.href}
+                href={item.href}
+                className={`rail-item${active ? ' active' : ''}`}
+                onClick={e => { e.preventDefault(); router.push(item.href); }}
+              >
+                <Icon size={19} strokeWidth={active ? 2.2 : 1.8} />
+                <span className="rail-item-label">{item.label}</span>
+                {count > 0 && <span className="rail-badge">{count}</span>}
+              </a>
+            );
+          })}
+        </nav>
+
+        <div className="rail-footer">
+          <AccountProfilePopover
+            user={user}
+            shiftStatus={activeShift ? `Shift aktif: ${activeShift.cashierName?.split(' ')[0]}` : ''}
+            onLogout={() => setLogoutModal(true)}
+          />
+        </div>
+      </aside>
+
+      {logoutModal && (
+        <div className="modal-overlay" onClick={() => setLogoutModal(false)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 380 }}>
+            <div className="modal-header">
+              <div className="modal-title">Keluar dari Aplikasi?</div>
+              <button className="modal-close" onClick={() => setLogoutModal(false)}><X size={15} /></button>
+            </div>
+            <div className="modal-body">
+              <p style={{ fontSize: 13.5, color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                Sesi <strong>{user?.name}</strong> akan ditutup. Shift kasir yang sedang berjalan tetap tersimpan aman sampai ditutup di menu Shift.
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary btn-pill" onClick={() => setLogoutModal(false)}>Batal</button>
+              <button className="btn btn-danger btn-pill" onClick={confirmLogout}>
+                <LogOut size={14} /> Ya, Keluar
+              </button>
+            </div>
+          </div>
+        </div>
       )}
-
-      <div className="sidebar-logo">
-        <div className="brand">
-          <img src="/logo.png" alt="Welasih" className="brand-logo-img" />
-          <div className="brand-text">
-            <div className="brand-name">Welasih</div>
-            <div className="brand-sub">Point of Sale System</div>
-          </div>
-        </div>
-      </div>
-
-      <nav className="sidebar-nav">
-        {visibleItems.map((item, i) => {
-          if (item.type === 'section') return <div key={`s${i}`} className="nav-section-title">{item.label}</div>;
-          const Icon = item.icon;
-          const active = pathname === item.href || pathname.startsWith(item.href + '/');
-          return (
-            <a key={item.href} href={item.href} className={`nav-item${active ? ' active' : ''}`}
-              onClick={e => { e.preventDefault(); router.push(item.href); }}
-              title={collapsed ? item.label : undefined}>
-              <Icon className="nav-icon" size={18} />
-              <span className="nav-item-label">{item.label}</span>
-            </a>
-          );
-        })}
-      </nav>
-
-      <div className="sidebar-footer">
-        {role && (
-          <div className="role-badge-bar">
-            <ShieldCheck size={13} style={{ color: 'var(--text-dim)' }} />
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Role:</span>
-            <span className={`role-badge ${role}`}>{ROLE_LABEL[role] || role}</span>
-          </div>
-        )}
-        <div className="user-info" onClick={() => { clearSession(); router.push('/login'); }} title="Logout">
-          <div className="user-avatar" style={{ background: ROLE_COLOR[role] || ROLE_COLOR.cashier }}>
-            {user?.name?.charAt(0)?.toUpperCase() || 'U'}
-          </div>
-          <div className="user-info-text">
-            <div className="user-name">{user?.name || 'User'}</div>
-            <div className="user-role">@{user?.username || '—'}</div>
-          </div>
-          <LogOut size={16} className="logout-icon" style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
-        </div>
-      </div>
-    </aside>
+    </>
   );
 }

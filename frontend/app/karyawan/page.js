@@ -1,119 +1,150 @@
-'use client';
-import { useState, useEffect } from 'react';
-import { api, formatDateShort } from '@/lib/api';
+﻿'use client';
+import { useEffect, useState } from 'react';
+import { api, getUser } from '@/lib/api';
 import { toast } from '@/components/Toast';
-import { Plus, Edit2, Trash2, X } from 'lucide-react';
-
-const ROLES = ['admin', 'cashier'];
-const ROLE_LABEL = { admin: 'Admin / Owner', cashier: 'Kasir' };
-const ROLE_BADGE = { admin: 'badge-primary', cashier: 'badge-amber' };
-
-function EmployeeModal({ employee, onClose, onSave }) {
-  const [form, setForm] = useState(employee || { name: '', username: '', role: 'cashier', phone: '', email: '' });
-  const [saving, setSaving] = useState(false);
-  async function handleSubmit(e) {
-    e.preventDefault(); setSaving(true);
-    try {
-      if (employee?.id) await api.updateEmployee(employee.id, form);
-      else await api.createEmployee(form);
-      toast(employee ? 'Karyawan diperbarui!' : 'Karyawan ditambahkan!', 'success'); onSave();
-    } catch (e) { toast(e.message, 'error'); } finally { setSaving(false); }
-  }
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal" onClick={e => e.stopPropagation()}>
-        <div className="modal-header"><div className="modal-title">{employee ? 'Edit' : 'Tambah'} Karyawan</div><button className="modal-close" onClick={onClose}><X size={16} /></button></div>
-        <form onSubmit={handleSubmit}>
-          <div className="modal-body">
-            <div className="grid-2">
-              <div className="form-group"><label className="form-label">Nama Lengkap *</label><input className="form-control" value={form.name} onChange={e => setForm(f => ({...f, name: e.target.value}))} required /></div>
-              <div className="form-group"><label className="form-label">Username *</label><input className="form-control" value={form.username} onChange={e => setForm(f => ({...f, username: e.target.value}))} required disabled={!!employee} /></div>
-            </div>
-            <div className="form-group">
-              <label className="form-label">Jabatan</label>
-              <select className="form-control" value={form.role} onChange={e => setForm(f => ({...f, role: e.target.value}))}>
-                {ROLES.map(r => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
-              </select>
-            </div>
-            <div className="grid-2">
-              <div className="form-group"><label className="form-label">No. HP</label><input className="form-control" value={form.phone} onChange={e => setForm(f => ({...f, phone: e.target.value}))} /></div>
-              <div className="form-group"><label className="form-label">Email</label><input className="form-control" type="email" value={form.email} onChange={e => setForm(f => ({...f, email: e.target.value}))} /></div>
-            </div>
-            {!employee && (
-              <div style={{ background: 'var(--primary-light)', border: '1px solid var(--primary)', borderRadius: 8, padding: 12, fontSize: 13, color: 'var(--text-muted)' }}>
-                💡 Password default: <strong style={{ color: 'var(--text)' }}>password123</strong> — minta karyawan ganti setelah login pertama.
-              </div>
-            )}
-          </div>
-          <div className="modal-footer">
-            <button type="button" className="btn btn-secondary" onClick={onClose}>Batal</button>
-            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Menyimpan...' : 'Simpan'}</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
+import { Plus, Pencil, Trash2, X, UserCog, ShieldCheck, UserRound } from 'lucide-react';
 
 export default function KaryawanPage() {
+  const [user, setUser] = useState(null);
   const [employees, setEmployees] = useState([]);
-  const [showModal, setShowModal] = useState(false);
-  const [editEmployee, setEditEmployee] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [modal, setModal] = useState(null);
+  const [form, setForm] = useState({});
 
-  async function load() { setEmployees(await api.getEmployees()); }
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    setUser(getUser());
+    api.getEmployees().then(e => { setEmployees(e); setLoading(false); }).catch(() => setLoading(false));
+  }, []);
 
-  async function handleDelete(id, name) {
-    if (!confirm(`Hapus karyawan "${name}"?`)) return;
-    try { await api.deleteEmployee(id); toast('Karyawan dihapus!', 'success'); load(); }
-    catch (e) { toast(e.message, 'error'); }
+  async function save() {
+    if (!form.name || !form.username) { toast('Nama dan username wajib diisi', 'error'); return; }
+    if (modal === 'add' && !form.password) { toast('Password wajib untuk karyawan baru', 'error'); return; }
+    try {
+      if (modal === 'add') await api.createEmployee(form);
+      else await api.updateEmployee(form.id, form);
+      toast(modal === 'add' ? 'Karyawan ditambahkan' : 'Data diperbarui', 'success');
+      setModal(null);
+      setEmployees(await api.getEmployees());
+    } catch (e) { toast(e.message, 'error'); }
   }
+
+  async function del(id, name) {
+    if (!confirm(`Hapus karyawan "${name}"?`)) return;
+    try {
+      await api.deleteEmployee(id);
+      toast('Karyawan dihapus', 'success');
+      setEmployees(await api.getEmployees());
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  if (loading) return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 300 }}>
+      <div className="spin" style={{ width: 24, height: 24, border: '2px solid var(--border)', borderTopColor: 'var(--accent)', borderRadius: '50%' }} />
+    </div>
+  );
 
   return (
     <div>
-      <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(3,1fr)' }}>
-        <div className="stat-card brown"><div className="stat-icon brown"><span style={{ fontSize: 22 }}>👥</span></div><div className="stat-value">{employees.length}</div><div className="stat-label">Total Karyawan</div></div>
-        <div className="stat-card amber"><div className="stat-icon amber"><span style={{ fontSize: 22 }}>✅</span></div><div className="stat-value">{employees.filter(e => e.status === 'active').length}</div><div className="stat-label">Aktif</div></div>
-        <div className="stat-card green"><div className="stat-icon green"><span style={{ fontSize: 22 }}>🛒</span></div><div className="stat-value">{employees.filter(e => e.role === 'cashier').length}</div><div className="stat-label">Kasir</div></div>
+      <div className="filter-bar" style={{ justifyContent: 'flex-end', marginBottom: 14 }}>
+        <button className="btn btn-primary btn-pill btn-sm" onClick={() => { setForm({ name: '', username: '', password: '', role: 'cashier', phone: '', email: '' }); setModal('add'); }}>
+          <Plus size={15} strokeWidth={1.75} /> Tambah Karyawan
+        </button>
       </div>
 
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 20 }}>
-        <button id="add-employee-btn" className="btn btn-primary" onClick={() => { setEditEmployee(null); setShowModal(true); }}><Plus size={16} /> Tambah Karyawan</button>
-      </div>
-
-      <div className="card">
-        <div className="card-title" style={{ marginBottom: 16 }}>Tim Welasih</div>
-        <div className="table-wrap">
+      <div className="card" style={{ padding: 0 }}>
+        <div className="table-wrap" style={{ border: 'none', borderRadius: 0 }}>
           <table>
-            <thead><tr><th>Karyawan</th><th>Username</th><th>Jabatan</th><th>Kontak</th><th>Bergabung</th><th>Status</th><th>Aksi</th></tr></thead>
+            <thead>
+              <tr><th>Nama</th><th>Username</th><th>Role</th><th>No. HP</th><th>Email</th><th>Status</th><th>Bergabung</th><th>Aksi</th></tr>
+            </thead>
             <tbody>
               {employees.map(e => (
                 <tr key={e.id}>
+                  <td style={{ fontWeight: 600 }}>{e.name}</td>
+                  <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{e.username}</td>
                   <td>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                      <div style={{ width: 36, height: 36, borderRadius: '50%', background: e.role === 'admin' ? 'linear-gradient(135deg, #A0522D, #6B3A2A)' : 'linear-gradient(135deg, #C9882E, #A07820)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, color: 'white', flexShrink: 0 }}>{e.name.charAt(0)}</div>
-                      <div><div style={{ fontWeight: 600 }}>{e.name}</div><div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{e.email}</div></div>
-                    </div>
+                    <span className={`badge ${e.role === 'admin' ? 'badge-accent' : 'badge-muted'}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {e.role === 'admin' ? <ShieldCheck size={10} strokeWidth={1.75} /> : <UserRound size={10} strokeWidth={1.75} />}
+                      {e.role === 'admin' ? 'Admin' : 'Kasir'}
+                    </span>
                   </td>
-                  <td><span style={{ fontFamily: 'monospace', color: 'var(--primary)' }}>@{e.username}</span></td>
-                  <td><span className={`badge ${ROLE_BADGE[e.role]}`}>{ROLE_LABEL[e.role] || e.role}</span></td>
-                  <td style={{ fontSize: 13 }}>{e.phone}</td>
-                  <td style={{ fontSize: 13 }}>{formatDateShort(e.joinDate)}</td>
-                  <td><span className={`badge ${e.status === 'active' ? 'badge-success' : 'badge-danger'}`}>{e.status === 'active' ? 'Aktif' : 'Nonaktif'}</span></td>
+                  <td style={{ fontSize: 12 }}>{e.phone}</td>
+                  <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{e.email}</td>
+                  <td><span className={`badge ${e.status === 'active' ? 'badge-success' : 'badge-muted'}`}>{e.status === 'active' ? 'Aktif' : 'Nonaktif'}</span></td>
+                  <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{e.joinDate}</td>
                   <td>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button className="btn btn-secondary btn-sm btn-icon" onClick={() => { setEditEmployee(e); setShowModal(true); }}><Edit2 size={14} /></button>
-                      <button className="btn btn-danger btn-sm btn-icon" onClick={() => handleDelete(e.id, e.name)}><Trash2 size={14} /></button>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button className="btn btn-secondary btn-xs" onClick={() => { setForm({ ...e, password: '' }); setModal('edit'); }}><Pencil size={12} strokeWidth={1.75} /></button>
+                      <button className="btn btn-danger btn-xs" onClick={() => del(e.id, e.name)} disabled={e.id === user?.id}><Trash2 size={12} strokeWidth={1.75} /></button>
                     </div>
                   </td>
                 </tr>
               ))}
+              {!employees.length && <tr><td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 24 }}>Belum ada karyawan</td></tr>}
             </tbody>
           </table>
         </div>
       </div>
 
-      {showModal && <EmployeeModal employee={editEmployee} onClose={() => setShowModal(false)} onSave={() => { setShowModal(false); load(); }} />}
+      {modal && (
+        <div className="modal-overlay" onClick={() => setModal(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">{modal === 'add' ? 'Tambah Karyawan' : 'Edit Karyawan'}</div>
+              <button className="modal-close" onClick={() => setModal(null)}><X size={15} strokeWidth={1.75} /></button>
+            </div>
+            <div className="modal-body">
+              <div className="grid-2">
+                <div className="form-group">
+                  <label className="form-label">Nama Lengkap</label>
+                  <input className="form-control" value={form.name || ''} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} autoFocus />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Username</label>
+                  <input className="form-control" value={form.username || ''} onChange={e => setForm(f => ({ ...f, username: e.target.value }))} disabled={modal === 'edit'} />
+                </div>
+              </div>
+              <div className="grid-2">
+                <div className="form-group">
+                  <label className="form-label">{modal === 'add' ? 'Password' : 'Password Baru (kosong = tidak diubah)'}</label>
+                  <input className="form-control" type="password" value={form.password || ''} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Role</label>
+                  <select className="form-control" value={form.role || 'cashier'} onChange={e => setForm(f => ({ ...f, role: e.target.value }))}>
+                    <option value="cashier">Kasir</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid-2">
+                <div className="form-group">
+                  <label className="form-label">No. HP</label>
+                  <input className="form-control" value={form.phone || ''} onChange={e => setForm(f => ({ ...f, phone: e.target.value }))} />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Email</label>
+                  <input className="form-control" type="email" value={form.email || ''} onChange={e => setForm(f => ({ ...f, email: e.target.value }))} />
+                </div>
+              </div>
+              {modal === 'edit' && (
+                <div className="form-group">
+                  <label className="form-label">Status</label>
+                  <select className="form-control" value={form.status || 'active'} onChange={e => setForm(f => ({ ...f, status: e.target.value }))}>
+                    <option value="active">Aktif</option>
+                    <option value="inactive">Nonaktif</option>
+                  </select>
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" onClick={() => setModal(null)}>Batal</button>
+              <button className="btn btn-primary" onClick={save}>Simpan</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+

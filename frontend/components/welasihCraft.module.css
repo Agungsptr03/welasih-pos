@@ -1,0 +1,814 @@
+@keyframes welasihFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes welasihModalPop {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes welasihTicketSlide {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes welasihSlaPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(180, 35, 24, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(180, 35, 24, 0);
+  }
+}
+
+/* === LOGIN: PANEL KIRI PENUH GAMBAR LOGO ASLI === */
+.loginStage {
+  min-height: 100vh;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg);
+  box-sizing: border-box;
+}
+
+.loginFrame {
+  width: 100%;
+  max-width: 980px;
+  min-height: 580px;
+  display: grid;
+  grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.04fr);
+  border-radius: 26px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.loginRoastPanel {
+  background: var(--roast);
+  padding: 0;
+  margin: 0;
+  position: relative;
+  overflow: hidden;
+  min-height: 100%;
+}
+
+.loginLogoImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+}
+
+.loginPane {
+  padding: 42px 40px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.loginHeading {
+  margin: 0;
+  font-size: 27px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--text);
+  animation: welasihFadeUp 0.4s cubic-bezier(0.22, 1, 0.36, 1) 0.04s both;
+}
+
+.loginSub {
+  margin: 6px 0 22px;
+  font-size: 13.5px;
+  line-height: 1.52;
+  color: var(--text-muted);
+  animation: welasihFadeUp 0.4s cubic-bezier(0.22, 1, 0.36, 1) 0.09s both;
+}
+
+.roleList {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin-bottom: 22px;
+}
+
+.roleTicket {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+  padding: 15px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+  animation: welasihFadeUp 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.roleTicket:nth-child(1) {
+  animation-delay: 0.12s;
+}
+
+.roleTicket:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.roleTicket:hover:not(:disabled) {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-soft);
+}
+
+.roleTicket:active:not(:disabled) {
+  transform: translateY(0) scale(0.992);
+}
+
+.roleTicket:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.roleStamp {
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: var(--accent-subtle);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.roleMeta {
+  flex: 1;
+  min-width: 0;
+}
+
+.roleTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 3px;
+}
+
+.roleTitle {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.rolePill {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.roleDesc {
+  font-size: 12px;
+  line-height: 1.44;
+  color: var(--text-muted);
+}
+
+.roleArrow {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.18s ease, background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.roleTicket:hover:not(:disabled) .roleArrow {
+  transform: translateX(2px);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.loginDivider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+}
+
+.loginDividerLine {
+  flex: 1;
+  height: 0;
+  border-top: 1px dashed var(--border-strong);
+}
+
+.loginFormGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.fieldLabel {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.inputWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.inputIcon {
+  position: absolute;
+  left: 12px;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+
+.craftInput {
+  width: 100%;
+  height: 44px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13.5px;
+  padding: 0 12px 0 36px;
+  box-sizing: border-box;
+  outline: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.craftInputPassword {
+  padding-right: 38px;
+}
+
+.craftInput:focus {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-subtle);
+}
+
+.eyeBtn {
+  appearance: none;
+  position: absolute;
+  right: 8px;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.eyeBtn:hover {
+  background: var(--surface-elevated);
+  color: var(--text);
+}
+
+.submitBtn {
+  appearance: none;
+  width: 100%;
+  height: 48px;
+  border: none;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: var(--shadow-soft);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease;
+}
+
+.submitBtn:hover:not(:disabled) {
+  background: var(--accent-hover);
+  transform: translateY(-1px);
+}
+
+.submitBtn:active:not(:disabled) {
+  transform: translateY(0) scale(0.99);
+}
+
+.submitBtn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+/* === KASIR: KARTU MENU, TOMBOL KRAFT, DAN STRUK RINGKAS === */
+.menuCard {
+  position: relative;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.2s ease;
+  animation: welasihFadeUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.menuCard:hover:not(.menuCardOos) {
+  transform: translateY(-3px);
+  border-color: var(--accent-border);
+  box-shadow: var(--shadow-soft);
+}
+
+.menuCard:active:not(.menuCardOos) {
+  transform: translateY(-1px) scale(0.99);
+}
+
+.menuCardActive {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-border), var(--shadow-soft);
+}
+
+.menuCardOos {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.menuPhotoFrame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 13px;
+  overflow: hidden;
+  background: var(--surface-subtle);
+  margin-bottom: 10px;
+}
+
+.menuPhotoImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.menuCard:hover:not(.menuCardOos) .menuPhotoImg {
+  transform: scale(1.045);
+}
+
+.cartStamp {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--roast);
+  color: #efe3ca;
+  border: 1.5px solid #efe3ca;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.oosOverlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(20, 16, 13, 0.64);
+  color: #f3eae0;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.menuTitle {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text);
+  line-height: 1.3;
+}
+
+.menuMetaRow {
+  margin-top: 3px;
+  min-height: 17px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.menuMetaRight {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.menuFoot {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-strong);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.menuPrice {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.menuStock {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.menuStockLow {
+  color: var(--warning);
+  font-weight: 700;
+}
+
+.clearCartBtn {
+  appearance: none;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: transform 0.14s ease, opacity 0.15s ease;
+}
+
+.clearCartBtn:hover {
+  transform: translateY(-1px);
+  opacity: 0.9;
+}
+
+.clearCartBtn:active {
+  transform: scale(0.97);
+}
+
+.cartRow {
+  animation: welasihTicketSlide 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.inlineEditBtn {
+  appearance: none;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-subtle);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+}
+
+.cartDeleteBtn {
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.cartDeleteBtn:hover {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.pointsToggleBtn {
+  appearance: none;
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-subtle);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pointsToggleBtnActive {
+  border-color: var(--success);
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.choiceGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.choiceBtn {
+  appearance: none;
+  min-height: 46px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.choiceBtn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.choiceBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.choiceBtnActive {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.choiceSub {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.choiceSubActive {
+  color: var(--accent-ink);
+  opacity: 0.9;
+}
+
+.guestResetBtn {
+  appearance: none;
+  width: 100%;
+  min-height: 40px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.guestResetBtn:hover {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.paidBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: var(--success-bg);
+  color: var(--success);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.paidBannerLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.receiptPaper {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px;
+  font-family: var(--font-mono), monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+/* === BARISTA LIVE KDS === */
+.kdsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.kdsTitle {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.kdsSubtitle {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.kdsTicketCard {
+  animation: welasihFadeUp 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.kdsTicketCard:hover {
+  transform: translateY(-2px);
+}
+
+.kdsOverPulse {
+  animation: welasihSlaPulse 1.8s ease-in-out infinite;
+}
+
+/* === SHIFT LEDGER === */
+.shiftBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  animation: welasihFadeUp 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.shiftKpiGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.shiftKpiCard {
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease;
+  animation: welasihFadeUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.shiftKpiCard:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-border);
+}
+
+.shiftKpiValue {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.shiftKpiLabel {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.modalAnimated {
+  animation: welasihModalPop 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (max-width: 780px) {
+  .loginFrame {
+    grid-template-columns: 1fr;
+    min-height: auto;
+  }
+  .loginRoastPanel {
+    height: 220px;
+    min-height: 220px;
+  }
+  .loginPane {
+    padding: 28px 22px;
+  }
+  .loginFormGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loginHeading,
+  .loginSub,
+  .roleTicket,
+  .menuCard,
+  .cartRow,
+  .kdsTicketCard,
+  .kdsOverPulse,
+  .shiftBanner,
+  .shiftKpiCard,
+  .modalAnimated {
+    animation: none;
+    transition: none;
+  }
+}

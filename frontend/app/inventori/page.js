@@ -1,333 +1,286 @@
-'use client';
-import { useState, useEffect } from 'react';
-import { api, getUser } from '@/lib/api';
+﻿'use client';
+import { useEffect, useState, useMemo } from 'react';
+import { api, formatCurrency, formatNumber, formatDate, getUser } from '@/lib/api';
 import { toast } from '@/components/Toast';
-import { AlertTriangle, TrendingDown, Package, X, Plus, Edit2, Trash2, Search, FlaskConical } from 'lucide-react';
+import { X, Plus, Package, AlertTriangle, CheckCircle2, History, Zap } from 'lucide-react';
 
-/* ── Stock Update Modal ─────────────────────────────────────────────── */
-function StockUpdateModal({ material, onClose, onSave }) {
-  const [qty, setQty] = useState('');
-  const [action, setAction] = useState('add');
-  const [saving, setSaving] = useState(false);
+const REASONS = ['Restock Supplier', 'Koreksi Opname', 'Rusak / Tumpah'];
 
-  async function handleSubmit(e) {
-    e.preventDefault();
-    if (!qty || isNaN(qty) || Number(qty) <= 0) { toast('Masukkan jumlah valid!', 'error'); return; }
-    setSaving(true);
-    const delta = parseInt(qty);
-    const newStock = action === 'add'
-      ? material.stock + delta
-      : Math.max(0, material.stock - delta);
-    try {
-      await api.updateRawMaterial(material.id, { ...material, stock: newStock });
-      toast('Stok bahan baku diperbarui!', 'success');
-      onSave();
-    } catch (e) { toast(e.message, 'error'); }
-    finally { setSaving(false); }
-  }
-
-  const preview = qty && !isNaN(qty)
-    ? (action === 'add' ? material.stock + parseInt(qty) : Math.max(0, material.stock - parseInt(qty)))
-    : material.stock;
-
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal" style={{ maxWidth: 420 }} onClick={e => e.stopPropagation()}>
-        <div className="modal-header">
-          <div className="modal-title">Update Stok — {material.name}</div>
-          <button className="modal-close" onClick={onClose}><X size={16} /></button>
-        </div>
-        <form onSubmit={handleSubmit}>
-          <div className="modal-body">
-            <div style={{ background: 'var(--surface)', borderRadius: 8, padding: 16, marginBottom: 20, textAlign: 'center' }}>
-              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Stok Saat Ini</div>
-              <div style={{ fontSize: 40, fontWeight: 800, color: 'var(--primary)' }}>{material.stock}</div>
-              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{material.unit}</div>
-            </div>
-            <div className="form-group">
-              <label className="form-label">Tindakan</label>
-              <div style={{ display: 'flex', gap: 8 }}>
-                {[['add', '+ Tambah Stok'], ['reduce', '- Kurangi Stok']].map(([v, l]) => (
-                  <button key={v} type="button" className={`btn ${action === v ? 'btn-primary' : 'btn-secondary'}`} style={{ flex: 1 }} onClick={() => setAction(v)}>{l}</button>
-                ))}
-              </div>
-            </div>
-            <div className="form-group">
-              <label className="form-label">Jumlah ({material.unit})</label>
-              <input className="form-control" type="number" value={qty} onChange={e => setQty(e.target.value)} min={1} placeholder="Masukkan jumlah" required />
-            </div>
-            {qty && (
-              <div style={{ background: 'var(--primary-light)', border: '1px solid var(--primary)', borderRadius: 8, padding: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>Stok Setelah:</span>
-                <strong style={{ color: 'var(--primary)', fontSize: 18 }}>{preview} {material.unit}</strong>
-              </div>
-            )}
-          </div>
-          <div className="modal-footer">
-            <button type="button" className="btn btn-secondary" onClick={onClose}>Batal</button>
-            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Menyimpan...' : 'Simpan'}</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-/* ── Add / Edit Material Modal ──────────────────────────────────────── */
-function MaterialModal({ material, onClose, onSave }) {
-  const [form, setForm] = useState(material || {
-    name: '', unit: 'gram', stock: 0, minStock: 100, category: 'Lainnya', costPerUnit: 0,
-  });
-  const [saving, setSaving] = useState(false);
-  const UNITS = ['gram', 'ml', 'pcs', 'liter', 'kg'];
-  const CATS = ['Kopi', 'Susu', 'Sirup', 'Bubuk', 'Teh', 'Minuman', 'Garnish', 'Saus', 'Buah', 'Makanan', 'Bumbu', 'Lainnya'];
-
-  async function handleSubmit(e) {
-    e.preventDefault();
-    if (!form.name) { toast('Nama bahan harus diisi!', 'error'); return; }
-    setSaving(true);
-    try {
-      if (material?.id) await api.updateRawMaterial(material.id, { ...form, stock: Number(form.stock), minStock: Number(form.minStock), costPerUnit: Number(form.costPerUnit) });
-      else await api.addRawMaterial({ ...form, stock: Number(form.stock), minStock: Number(form.minStock), costPerUnit: Number(form.costPerUnit) });
-      toast(material ? 'Bahan baku diperbarui!' : 'Bahan baku ditambahkan!', 'success');
-      onSave();
-    } catch (e) { toast(e.message, 'error'); }
-    finally { setSaving(false); }
-  }
-
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal" onClick={e => e.stopPropagation()}>
-        <div className="modal-header">
-          <div className="modal-title">{material ? 'Edit' : 'Tambah'} Bahan Baku</div>
-          <button className="modal-close" onClick={onClose}><X size={16} /></button>
-        </div>
-        <form onSubmit={handleSubmit}>
-          <div className="modal-body">
-            <div className="grid-2">
-              <div className="form-group">
-                <label className="form-label">Nama Bahan *</label>
-                <input className="form-control" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} required />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Kategori</label>
-                <select className="form-control" value={form.category} onChange={e => setForm(f => ({ ...f, category: e.target.value }))}>
-                  {CATS.map(c => <option key={c}>{c}</option>)}
-                </select>
-              </div>
-            </div>
-            <div className="grid-2">
-              <div className="form-group">
-                <label className="form-label">Satuan</label>
-                <select className="form-control" value={form.unit} onChange={e => setForm(f => ({ ...f, unit: e.target.value }))}>
-                  {UNITS.map(u => <option key={u}>{u}</option>)}
-                </select>
-              </div>
-              <div className="form-group">
-                <label className="form-label">Stok Awal</label>
-                <input className="form-control" type="number" value={form.stock} onChange={e => setForm(f => ({ ...f, stock: e.target.value }))} min={0} />
-              </div>
-            </div>
-            <div className="grid-2">
-              <div className="form-group">
-                <label className="form-label">Stok Minimum (alert)</label>
-                <input className="form-control" type="number" value={form.minStock} onChange={e => setForm(f => ({ ...f, minStock: e.target.value }))} min={0} />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Harga / satuan (Rp)</label>
-                <input className="form-control" type="number" value={form.costPerUnit} onChange={e => setForm(f => ({ ...f, costPerUnit: e.target.value }))} min={0} step="0.01" />
-              </div>
-            </div>
-          </div>
-          <div className="modal-footer">
-            <button type="button" className="btn btn-secondary" onClick={onClose}>Batal</button>
-            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Menyimpan...' : 'Simpan'}</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-/* ── Main Page ──────────────────────────────────────────────────────── */
 export default function InventoriPage() {
+  const [user, setUser] = useState(null);
   const [materials, setMaterials] = useState([]);
-  const [showUpdateModal, setShowUpdateModal] = useState(false);
-  const [showEditModal, setShowEditModal] = useState(false);
-  const [selectedMaterial, setSelectedMaterial] = useState(null);
-  const [search, setSearch] = useState('');
+  const [mutations, setMutations] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [filterStatus, setFilterStatus] = useState('all');
-  const [filterCategory, setFilterCategory] = useState('Semua');
+  const [opnameModal, setOpnameModal] = useState(null);
+  const [newStock, setNewStock] = useState('');
+  const [reason, setReason] = useState(REASONS[0]);
+  const [notes, setNotes] = useState('');
+  const [historyModal, setHistoryModal] = useState(false);
 
-  // RBAC: get current user role
-  const currentUser = getUser();
-  const isCashier = currentUser?.role === 'cashier';
+  const isAdmin = user?.role === 'admin';
 
-  async function load() {
-    const data = await api.getRawMaterials();
-    setMaterials(data);
+  useEffect(() => {
+    setUser(getUser());
+    Promise.all([api.getRawMaterials(), api.getStockMutations(), api.getProducts()]).then(([m, mt, p]) => {
+      setMaterials(m); setMutations(mt); setProducts(p); setLoading(false);
+    }).catch(() => setLoading(false));
+  }, []);
+
+  const filtered = useMemo(() => {
+    if (filterStatus === 'low')  return materials.filter(m => m.stock > 0 && m.stock < m.minStock);
+    if (filterStatus === 'oos')  return materials.filter(m => m.stock <= 0);
+    if (filterStatus === 'safe') return materials.filter(m => m.stock >= m.minStock);
+    return materials;
+  }, [materials, filterStatus]);
+
+  function statusOf(m) {
+    if (m.stock <= 0)        return { label: 'Habis',   variant: 'badge-danger' };
+    if (m.stock < m.minStock) return { label: 'Menipis', variant: 'badge-warning' };
+    return                          { label: 'Aman',    variant: 'badge-success' };
   }
-  useEffect(() => { load(); }, []);
 
-  async function handleDelete(id, name) {
-    if (isCashier) return; // extra guard
-    if (!confirm(`Hapus bahan baku "${name}"?`)) return;
-    try { await api.deleteRawMaterial(id); toast('Bahan baku dihapus!', 'success'); load(); }
-    catch (e) { toast(e.message, 'error'); }
+  const bottlenecks = useMemo(() => {
+    return materials.filter(m => m.stock < m.minStock).map(m => {
+      const MILK_BASE = new Set(['rm-003', 'rm-004', 'rm-005']);
+      const dependent = products.filter(p => {
+        const recipes = p.variants ? p.variants.map(v => v.recipe || []) : [p.recipe || []];
+        if (m.id === 'rm-044') return recipes.some(r => (r || []).some(ri => ri.rawMaterialId === m.id || MILK_BASE.has(ri.rawMaterialId)));
+        return recipes.some(r => (r || []).some(ri => ri.rawMaterialId === m.id));
+      });
+      return { ...m, dependent };
+    }).sort((a, b) => b.dependent.length - a.dependent.length);
+  }, [materials, products]);
+
+  async function doOpname() {
+    if (newStock === '' || isNaN(Number(newStock))) { toast('Stok tidak valid', 'error'); return; }
+    const val = parseFloat(newStock);
+    if (val < 0) { toast('Stok tidak boleh negatif', 'error'); return; }
+    const before = opnameModal.stock;
+    const delta = val - before;
+    try {
+      await api.updateRawMaterial(opnameModal.id, { stock: val, reason, notes });
+      await api.addStockMutation({ rawMaterialId: opnameModal.id, rawMaterialName: opnameModal.name, before, after: val, delta, reason, notes, actor: user?.username || 'admin' });
+      toast(`Stok ${opnameModal.name} diperbarui`, 'success');
+      const [m, mt] = await Promise.all([api.getRawMaterials(), api.getStockMutations()]);
+      setMaterials(m); setMutations(mt);
+      setOpnameModal(null); setNewStock(''); setNotes('');
+    } catch (e) { toast(e.message, 'error'); }
   }
 
-  const categories = ['Semua', ...new Set(materials.map(m => m.category))];
-
-  const filtered = materials.filter(m => {
-    if (search && !m.name.toLowerCase().includes(search.toLowerCase())) return false;
-    if (filterCategory !== 'Semua' && m.category !== filterCategory) return false;
-    if (filterStatus === 'low') return m.stock > 0 && m.stock < m.minStock;
-    if (filterStatus === 'out') return m.stock <= 0;
-    if (filterStatus === 'ok') return m.stock >= m.minStock;
-    return true;
-  });
-
-  const lowStock = materials.filter(m => m.stock > 0 && m.stock < m.minStock).length;
-  const outOfStock = materials.filter(m => m.stock <= 0).length;
-  const totalMaterials = materials.length;
-
-  function getStockStatus(m) {
-    if (m.stock <= 0) return { color: 'var(--danger)', badge: 'badge-danger', label: '⚠️ Habis' };
-    if (m.stock < m.minStock) return { color: 'var(--warning)', badge: 'badge-warning', label: '↓ Menipis' };
-    return { color: 'var(--success)', badge: 'badge-success', label: '✓ Normal' };
+  async function quickRestock(mat) {
+    if (!isAdmin) return;
+    const val = mat.minStock * 3;
+    const before = mat.stock;
+    const delta = val - before;
+    await api.updateRawMaterial(mat.id, { stock: val, reason: 'Restock Supplier', notes: 'Quick restock dari dashboard' });
+    await api.addStockMutation({ rawMaterialId: mat.id, rawMaterialName: mat.name, before, after: val, delta, reason: 'Restock Supplier', notes: 'Quick restock', actor: user?.username || 'admin' });
+    toast(`${mat.name} direstock ke ${formatNumber(val)} ${mat.unit}`, 'success');
+    const [m, mt] = await Promise.all([api.getRawMaterials(), api.getStockMutations()]);
+    setMaterials(m); setMutations(mt);
   }
+
+  if (loading) return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 300 }}>
+      <div className="spin" style={{ width: 24, height: 24, border: '2px solid var(--border)', borderTopColor: 'var(--accent)', borderRadius: '50%' }} />
+    </div>
+  );
+
+  const oos = materials.filter(m => m.stock <= 0).length;
+  const low = materials.filter(m => m.stock > 0 && m.stock < m.minStock).length;
 
   return (
     <div>
-      {/* Cashier notice banner */}
-      {isCashier && (
-        <div style={{ marginBottom: 16, padding: '10px 16px', background: 'rgba(201,136,46,0.10)', border: '1px solid rgba(201,136,46,0.3)', borderRadius: 10, fontSize: 13, color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 10 }}>
-          🔒 <span>Mode Kasir: Anda hanya dapat <strong>melihat stok</strong> dan <strong>update stok bahan baku</strong>. Penambahan / pengeditan / penghapusan bahan baku hanya bisa dilakukan oleh Admin.</span>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', marginBottom: 16 }}>
+        <button className="btn btn-secondary btn-pill btn-sm" onClick={() => setHistoryModal(true)}>
+          <History size={14} strokeWidth={1.75} /> Riwayat Mutasi
+        </button>
+      </div>
+
+      <div className="stats-grid" style={{ marginBottom: 16 }}>
+        {[
+          { icon: Package,       variant: 'accent',   value: materials.length,  label: 'Total Bahan Baku' },
+          { icon: AlertTriangle, variant: 'warning',  value: low,               label: 'Stok Menipis', color: 'var(--warning)' },
+          { icon: AlertTriangle, variant: 'danger',   value: oos,               label: 'Stok Habis',   color: 'var(--danger)' },
+        ].map(s => (
+          <div key={s.label} className="stat-card">
+            <div className={`stat-icon ${s.variant}`}><s.icon size={18} strokeWidth={1.75} /></div>
+            <div className="stat-value" style={{ color: s.color }}>{s.value}</div>
+            <div className="stat-label">{s.label}</div>
+          </div>
+        ))}
+      </div>
+
+      {bottlenecks.length > 0 && (
+        <div className="card bottleneck-card" style={{ marginBottom: 16 }}>
+          <div className="card-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <AlertTriangle size={16} strokeWidth={1.75} color="var(--danger)" />
+              <div className="card-title">BOM Bottleneck Inspector</div>
+              <span className="badge badge-danger">{bottlenecks.length} bahan menipis</span>
+            </div>
+          </div>
+          <div className="bottleneck-list">
+            {bottlenecks.map(b => (
+              <div key={b.id} className="bottleneck-item">
+                <div className="bottleneck-head">
+                  <div>
+                    <strong style={{ fontSize: 13 }}>{b.name}</strong>
+                    <span className="badge badge-warning" style={{ marginLeft: 8 }}>{b.stock} / {b.minStock} {b.unit}</span>
+                  </div>
+                  {isAdmin && (
+                    <button className="btn btn-secondary btn-xs" onClick={() => quickRestock(b)}>
+                      <Zap size={11} strokeWidth={1.75} /> Quick Restock
+                    </button>
+                  )}
+                </div>
+                {b.dependent.length > 0 && (
+                  <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {b.dependent.map(p => (
+                      <span key={p.id} className="ops-chip">{p.name}</span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
-      {/* Stats */}
-      <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(3,1fr)' }}>
-        <div className="stat-card cyan">
-          <div className="stat-icon cyan"><Package size={20} /></div>
-          <div className="stat-value">{totalMaterials}</div>
-          <div className="stat-label">Total Bahan Baku</div>
-        </div>
-        <div className="stat-card orange">
-          <div className="stat-icon orange"><TrendingDown size={20} /></div>
-          <div className="stat-value">{lowStock}</div>
-          <div className="stat-label">Stok Menipis</div>
-        </div>
-        <div className="stat-card purple">
-          <div className="stat-icon" style={{ background: 'rgba(239,68,68,0.15)', color: 'var(--danger)' }}><AlertTriangle size={20} /></div>
-          <div className="stat-value">{outOfStock}</div>
-          <div className="stat-label">Stok Habis</div>
-        </div>
+      <div className="filter-bar">
+        {[['all','Semua'],['safe','Stok Aman'],['low','Stok Menipis'],['oos','Stok Habis']].map(([v,l]) => (
+          <button key={v} className={`btn btn-sm ${filterStatus === v ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFilterStatus(v)}>{l}</button>
+        ))}
       </div>
 
-      {/* Filters + Actions */}
-      <div className="filters-bar" style={{ flexWrap: 'wrap', gap: 10 }}>
-        <div className="search-wrap" style={{ flex: 1, minWidth: 200 }}>
-          <Search size={16} className="search-icon" />
-          <input className="form-control" style={{ paddingLeft: 40 }} placeholder="Cari bahan baku..." value={search} onChange={e => setSearch(e.target.value)} />
-        </div>
-        <div className="filter-tabs">
-          {[['all','Semua'],['ok','Normal'],['low','Menipis'],['out','Habis']].map(([v,l]) => (
-            <button key={v} className={`filter-tab${filterStatus === v ? ' active' : ''}`} onClick={() => setFilterStatus(v)}>{l}</button>
-          ))}
-        </div>
-        <div className="filter-tabs">
-          {categories.map(c => (
-            <button key={c} className={`filter-tab${filterCategory === c ? ' active' : ''}`} onClick={() => setFilterCategory(c)}>{c}</button>
-          ))}
-        </div>
-        {/* HIDDEN for cashier */}
-        {!isCashier && (
-          <button className="btn btn-primary" onClick={() => { setSelectedMaterial(null); setShowEditModal(true); }}>
-            <Plus size={16} /> Tambah Bahan
-          </button>
-        )}
-      </div>
-
-      {/* BOM Info Banner */}
-      <div style={{ marginBottom: 16, padding: '10px 16px', background: 'rgba(6,182,212,0.08)', border: '1px solid rgba(6,182,212,0.2)', borderRadius: 10, fontSize: 13, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 10 }}>
-        <FlaskConical size={16} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-        <span>Stok bahan baku ini digunakan oleh sistem <strong>Bill of Materials (BOM)</strong>. Saat transaksi berhasil di kasir, stok bahan baku otomatis terpotong sesuai resep produk.</span>
-      </div>
-
-      {/* Table */}
-      <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-          <div className="card-title">Daftar Bahan Baku <span style={{ color: 'var(--text-muted)', fontWeight: 400, fontSize: 14 }}>({filtered.length} bahan)</span></div>
-        </div>
-        <div className="table-wrap">
+      <div className="card" style={{ padding: 0 }}>
+        <div className="table-wrap" style={{ border: 'none', borderRadius: 0 }}>
           <table>
             <thead>
               <tr>
-                <th>Bahan Baku</th>
-                <th>Kategori</th>
-                <th>Satuan</th>
-                <th>Stok</th>
-                <th>Min. Stok</th>
-                <th>Level</th>
-                <th>Status</th>
-                <th>Aksi</th>
+                <th>Bahan Baku</th><th>Kategori</th><th className="num">Stok</th>
+                <th className="num">Min Stok</th><th className="num">Harga / Unit</th>
+                <th>Status</th>{isAdmin && <th>Aksi</th>}
               </tr>
             </thead>
             <tbody>
-              {filtered.length === 0
-                ? <tr><td colSpan={8} style={{ textAlign: 'center', padding: 40, color: 'var(--text-dim)' }}>Tidak ada bahan baku ditemukan</td></tr>
-                : filtered.map(m => {
-                  const st = getStockStatus(m);
-                  const pct = m.minStock > 0 ? Math.min(100, (m.stock / (m.minStock * 3)) * 100) : Math.min(100, (m.stock / 1000) * 100);
-                  return (
-                    <tr key={m.id}>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <div style={{ width: 34, height: 34, borderRadius: 8, background: 'var(--primary-light)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, flexShrink: 0 }}>🧪</div>
-                          <div><div style={{ fontWeight: 600 }}>{m.name}</div><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{m.id}</div></div>
-                        </div>
+              {filtered.map(m => {
+                const st = statusOf(m);
+                return (
+                  <tr key={m.id}>
+                    <td style={{ fontWeight: 600 }}>{m.name}</td>
+                    <td><span className="badge badge-muted">{m.category}</span></td>
+                    <td className="num" style={{ fontWeight: 700, color: m.stock <= 0 ? 'var(--danger)' : m.stock < m.minStock ? 'var(--warning)' : 'var(--success)' }}>
+                      {formatNumber(m.stock)} {m.unit}
+                    </td>
+                    <td className="num" style={{ color: 'var(--text-muted)' }}>{formatNumber(m.minStock)} {m.unit}</td>
+                    <td className="num">Rp {m.costPerUnit.toLocaleString('id-ID')} /{m.unit}</td>
+                    <td><span className={`badge ${st.variant}`}>{st.label}</span></td>
+                    {isAdmin && (
+                      <td style={{ display: 'flex', gap: 4 }}>
+                        <button className="btn btn-secondary btn-xs" onClick={() => { setOpnameModal(m); setNewStock(String(m.stock)); setReason(REASONS[0]); setNotes(''); }}>
+                          <Plus size={12} strokeWidth={1.75} /> Opname
+                        </button>
+                        {m.stock < m.minStock && (
+                          <button className="btn btn-xs" style={{ background: 'var(--warning-bg)', color: 'var(--warning)', border: '1px solid var(--border)' }} onClick={() => quickRestock(m)}>
+                            <Zap size={11} strokeWidth={1.75} />
+                          </button>
+                        )}
                       </td>
-                      <td><span className="badge badge-info">{m.category}</span></td>
-                      <td><span style={{ fontFamily: 'monospace', fontSize: 13 }}>{m.unit}</span></td>
-                      <td><span style={{ fontSize: 18, fontWeight: 700, color: st.color }}>{m.stock}</span></td>
-                      <td><span style={{ color: 'var(--text-muted)', fontSize: 13 }}>{m.minStock}</span></td>
-                      <td>
-                        <div style={{ width: 100 }}>
-                          <div className="stock-bar">
-                            <div className="stock-bar-fill" style={{ width: `${pct}%`, background: st.color }} />
-                          </div>
-                          <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 4 }}>{pct.toFixed(0)}%</div>
-                        </div>
-                      </td>
-                      <td><span className={`badge ${st.badge}`}>{st.label}</span></td>
-                      <td>
-                        <div style={{ display: 'flex', gap: 6 }}>
-                          {/* Update Stok — always visible */}
-                          <button className="btn btn-primary btn-sm" onClick={() => { setSelectedMaterial(m); setShowUpdateModal(true); }}>Update Stok</button>
-                          {/* Edit & Delete — HIDDEN for cashier */}
-                          {!isCashier && (
-                            <>
-                              <button className="btn btn-secondary btn-sm btn-icon" onClick={() => { setSelectedMaterial(m); setShowEditModal(true); }} title="Edit"><Edit2 size={13} /></button>
-                              <button className="btn btn-danger btn-sm btn-icon" onClick={() => handleDelete(m.id, m.name)} title="Hapus"><Trash2 size={13} /></button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                    )}
+                  </tr>
+                );
+              })}
+              {!filtered.length && <tr><td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 24 }}>Tidak ada data</td></tr>}
             </tbody>
           </table>
         </div>
       </div>
 
-      {showUpdateModal && selectedMaterial && (
-        <StockUpdateModal material={selectedMaterial} onClose={() => setShowUpdateModal(false)} onSave={() => { setShowUpdateModal(false); load(); }} />
+      {opnameModal && isAdmin && (
+        <div className="modal-overlay" onClick={() => setOpnameModal(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <div className="modal-title">Stock Opname</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{opnameModal.name}</div>
+              </div>
+              <button className="modal-close" onClick={() => setOpnameModal(null)}><X size={15} strokeWidth={1.75} /></button>
+            </div>
+            <div className="modal-body">
+              <div style={{ background: 'var(--surface-subtle)', borderRadius: 'var(--radius-sm)', padding: 12, marginBottom: 16, fontSize: 13, display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--text-muted)' }}>Stok saat ini</span>
+                <span className="tabular" style={{ fontWeight: 600 }}>{formatNumber(opnameModal.stock)} {opnameModal.unit}</span>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Stok Baru ({opnameModal.unit})</label>
+                <input className="form-control" type="number" min="0" step="0.1" value={newStock}
+                  onChange={e => setNewStock(e.target.value)}
+                  style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', textAlign: 'right', fontSize: 16, fontWeight: 600 }} autoFocus />
+                {newStock !== '' && !isNaN(Number(newStock)) && (
+                  <div style={{ fontSize: 12, marginTop: 4, color: (Number(newStock) - opnameModal.stock) >= 0 ? 'var(--success)' : 'var(--warning)' }}>
+                    Perubahan: {Number(newStock) - opnameModal.stock >= 0 ? '+' : ''}{(Number(newStock) - opnameModal.stock).toFixed(1)} {opnameModal.unit}
+                  </div>
+                )}
+              </div>
+              <div className="form-group">
+                <label className="form-label">Alasan</label>
+                <select className="form-control" value={reason} onChange={e => setReason(e.target.value)}>
+                  {REASONS.map(r => <option key={r} value={r}>{r}</option>)}
+                </select>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Catatan (opsional)</label>
+                <textarea className="form-control" value={notes} onChange={e => setNotes(e.target.value)} placeholder="Contoh: Restock dari Supplier A..." />
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" onClick={() => setOpnameModal(null)}>Batal</button>
+              <button className="btn btn-primary" onClick={doOpname}>
+                <CheckCircle2 size={14} strokeWidth={1.75} /> Simpan
+              </button>
+            </div>
+          </div>
+        </div>
       )}
-      {showEditModal && !isCashier && (
-        <MaterialModal material={selectedMaterial} onClose={() => setShowEditModal(false)} onSave={() => { setShowEditModal(false); load(); }} />
+
+      {historyModal && (
+        <div className="modal-overlay" onClick={() => setHistoryModal(false)}>
+          <div className="modal modal-lg" onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">Riwayat Mutasi Stok</div>
+              <button className="modal-close" onClick={() => setHistoryModal(false)}><X size={15} strokeWidth={1.75} /></button>
+            </div>
+            <div className="modal-body" style={{ padding: 0, maxHeight: '70vh', overflowY: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                <thead><tr>
+                  {['Waktu','Bahan Baku','Sebelum','Delta','Sesudah','Alasan','Oleh'].map(h => (
+                    <th key={h} style={{ padding: '10px 14px', background: 'var(--surface-subtle)', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.4px', color: 'var(--text-muted)', fontWeight: 600, textAlign: h === 'Sebelum' || h === 'Delta' || h === 'Sesudah' ? 'right' : 'left' }}>{h}</th>
+                  ))}
+                </tr></thead>
+                <tbody>
+                  {mutations.map(m => (
+                    <tr key={m.id} style={{ borderBottom: '1px solid var(--border)' }}>
+                      <td style={{ padding: '10px 14px', fontSize: 12, color: 'var(--text-muted)' }}>{formatDate(m.createdAt)}</td>
+                      <td style={{ padding: '10px 14px', fontWeight: 600 }}>{m.rawMaterialName}</td>
+                      <td style={{ padding: '10px 14px', textAlign: 'right', fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>{formatNumber(m.before)}</td>
+                      <td style={{ padding: '10px 14px', textAlign: 'right', fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: m.delta >= 0 ? 'var(--success)' : 'var(--warning)' }}>
+                        {m.delta >= 0 ? '+' : ''}{formatNumber(m.delta)}
+                      </td>
+                      <td style={{ padding: '10px 14px', textAlign: 'right', fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>{formatNumber(m.after)}</td>
+                      <td style={{ padding: '10px 14px' }}><span className="badge badge-muted">{m.reason}</span></td>
+                      <td style={{ padding: '10px 14px', fontSize: 12 }}>{m.actor}</td>
+                    </tr>
+                  ))}
+                  {!mutations.length && <tr><td colSpan={7} style={{ textAlign: 'center', padding: 24, color: 'var(--text-dim)' }}>Belum ada riwayat</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
 }
+

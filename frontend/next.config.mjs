@@ -1,15 +1,16 @@
 /** @type {import('next').NextConfig} */
+const securityHeaders = [
+  { key: 'X-Frame-Options',           value: 'DENY' },
+  { key: 'X-Content-Type-Options',    value: 'nosniff' },
+  { key: 'Referrer-Policy',           value: 'strict-origin-when-cross-origin' },
+  { key: 'Permissions-Policy',        value: 'camera=(), microphone=(), geolocation=()' },
+];
+
 const nextConfig = {
-  // Static export for Capacitor native app packaging
-  output: 'export',
-  // Disable Next.js image optimization (not supported in static export / Capacitor)
-  images: {
-    unoptimized: true,
+  reactStrictMode: true,
+  async headers() {
+    return [{ source: '/(.*)', headers: securityHeaders }];
   },
-  // Disable strict mode to avoid double effect invocations during dev
-  reactStrictMode: false,
-  // Trailing slash for Capacitor file:// protocol compatibility
-  trailingSlash: true,
 };
 
 export default nextConfig;

@@ -1,153 +1,265 @@
 'use client';
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { useRouter } from 'next/navigation';
-import { api, formatCurrency, CATEGORY_EMOJI, getUser } from '@/lib/api';
-import { rawMaterialsStore } from '@/lib/store';
+/* eslint-disable @next/next/no-img-element */
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { api, formatCurrency, formatNumber, getUser, POINTS_VALUE, computeHpp } from '@/lib/api';
+import { computeOrderDiscount, getMaxCraftableQty } from '@/lib/posLogic';
+import { getProductPhoto, getProductRemoteFallback } from '@/lib/menuMedia';
 import { toast } from '@/components/Toast';
+import { CartCustomerControls, CartPromoCard } from '@/components/CartPromoAndCustomer';
+import { isDrinkCategory, resolveOrderLabel } from '@/lib/posRevisionConfig';
 import {
-  Search, ShoppingCart, Minus, Plus, Trash2, X, Printer,
-  UserCheck, Star, FlaskConical, Clock, DoorOpen, DoorClosed,
-  Thermometer, Snowflake, BookMarked, List, LayoutDashboard,
-  Wallet, SplitSquareHorizontal, Bike, UtensilsCrossed, Package2
+  calculateTakeawayFee,
+  expandCupStickers,
+  splitOrderByStation,
+  resolveReceiptBreakdown,
+  printCustomerReceipt,
+  printBarStickers,
+  printKitchenTicket,
+} from '@/lib/orderRouting';
+import craft from '@/components/welasihCraft.module.css';
+import {
+  Search, Plus, Minus, Trash2, X, Printer,
+  Star, ShoppingBag, PauseCircle, Check,
+  Coffee, CreditCard, Smartphone, Banknote, Sparkles,
+  CupSoda, Croissant, Utensils, Split, Pencil, UserPlus,
+  Delete, MessageSquarePlus, Receipt,
 } from 'lucide-react';
 
-const POINTS_VALUE = 1000;
-const POINTS_RATE  = 10000;
-const SHIFT_KEY = 'welasih_active_shift';
-const HELD_KEY  = 'welasih_held_orders';
-const GOFOOD_SURCHARGE = 0.20;
+const ORDER_MODES = [
+  { id: 'Dine-in', label: 'Dine-in (Makan di Sini)' },
+  { id: 'Takeaway', label: 'Takeaway (Bungkus)' },
+];
 
-/* ─ Rupiah input helpers ─*/
-function formatInputRupiah(val) {
-  const num = val.replace(/\D/g, '');
-  if (!num) return '';
-  return Number(num).toLocaleString('id-ID');
-}
+const CORE_PAYMENTS = [
+  { id: 'Tunai', label: 'Tunai', sub: 'Uang fisik laci', icon: Banknote },
+  { id: 'QRIS', label: 'QRIS', sub: 'Scan QR dinamis', icon: Smartphone },
+  { id: 'EDC', label: 'EDC', sub: 'Kartu Debit/Kredit', icon: CreditCard },
+];
+
+const EDC_BANKS = ['BCA', 'Mandiri', 'BRI', 'BNI'];
+const CATEGORY_ORDER = ['Signature', 'Kopi', 'Non-Kopi', 'Makanan', 'Snack'];
+
+const BEVERAGE_NOTE_CHIPS = ['Es Dipisah', 'Extra Panas', 'Jangan Terlalu Manis', 'Cup Terpisah'];
+const FOOD_NOTE_CHIPS = ['Sajikan Hangat', 'Saus Pisah', 'Potong Dua', 'Alat Makan Ekstra'];
+
 function parseRupiah(val) {
-  return Number((val || '').replace(/\D/g, '')) || 0;
+  return Number(String(val || '').replace(/\D/g, '')) || 0;
 }
 
-/* ─ discount helpers ─*/
-function getApplicableDiscounts(product, discounts, isMember) {
-  const today = new Date().toISOString().split('T')[0];
-  return discounts.filter(d =>
-    d.isActive && d.startDate <= today && d.endDate >= today &&
-    (!d.memberOnly || isMember) &&
-    (d.productIds.length === 0 || d.productIds.includes(product.id))
+function formatInputRupiah(val) {
+  const num = String(val).replace(/\D/g, '');
+  return num ? Number(num).toLocaleString('id-ID') : '';
+}
+
+function formatClockWib(dateInput) {
+  const d = dateInput ? new Date(dateInput) : new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm} WIB`;
+}
+
+function smartCashSuggestions(total) {
+  if (!total || total <= 0) return [50000, 100000];
+  const candidates = new Set();
+  const round10k = Math.ceil(total / 10000) * 10000;
+  const round20k = Math.ceil(total / 20000) * 20000;
+  const round50k = Math.ceil(total / 50000) * 50000;
+  const round100k = Math.ceil(total / 100000) * 100000;
+  [round10k, round20k, round50k, round100k, 50000, 100000, 200000].forEach(v => {
+    if (v > total) candidates.add(v);
+  });
+  return [...candidates].sort((a, b) => a - b).slice(0, 3);
+}
+
+function CategoryIcon({ cat }) {
+  if (cat === 'Signature') return <Sparkles size={14} strokeWidth={2.1} />;
+  if (cat === 'Kopi') return <Coffee size={14} strokeWidth={2.1} />;
+  if (cat === 'Makanan') return <Utensils size={14} strokeWidth={2.1} />;
+  if (cat === 'Snack') return <Croissant size={14} strokeWidth={2.1} />;
+  return <CupSoda size={14} strokeWidth={2.1} />;
+}
+
+function QRMatrix({ data, size = 148 }) {
+  const cells = useMemo(() => {
+    let n = 0;
+    for (let i = 0; i < data.length; i++) n = (n * 31 + data.charCodeAt(i)) >>> 0;
+    const grid = 17;
+    const out = [];
+    for (let r = 0; r < grid; r++) {
+      for (let c = 0; c < grid; c++) {
+        const seed = (n ^ (r * 17 + c) * 2654435761) >>> 0;
+        const isFinder = (r < 7 && c < 7) || (r < 7 && c >= 10) || (r >= 10 && c < 7);
+        let dark;
+        if (isFinder) {
+          const fr = r < 7 ? r : r - 10;
+          const fc = c < 7 ? c : c - 10;
+          dark = fr === 0 || fr === 6 || fc === 0 || fc === 6 || (fr >= 2 && fr <= 4 && fc >= 2 && fc <= 4);
+        } else {
+          dark = (seed & 1) === 1;
+        }
+        out.push({ r, c, dark });
+      }
+    }
+    return out;
+  }, [data]);
+  const cell = size / 17;
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ display: 'block' }}>
+      <rect width={size} height={size} fill="#fff" />
+      {cells.map(({ r, c, dark }) => (
+        dark ? <rect key={`${r}-${c}`} x={c * cell} y={r * cell} width={cell} height={cell} fill="#181C25" /> : null
+      ))}
+    </svg>
   );
 }
-function calcBestDiscount(product, discounts, isMember) {
-  const apps = getApplicableDiscounts(product, discounts, isMember);
-  if (!apps.length) return { amount: 0, label: null };
-  const best = apps.reduce((a, b) => {
-    const aA = a.type === 'percent' ? product.price * a.value / 100 : Math.min(a.value, product.price);
-    const bA = b.type === 'percent' ? product.price * b.value / 100 : Math.min(b.value, product.price);
-    return bA > aA ? b : a;
-  });
-  const amount = best.type === 'percent' ? Math.round(product.price * best.value / 100) : Math.min(best.value, product.price);
-  return { amount, label: best.type === 'percent' ? `${best.value}%` : formatCurrency(best.value), name: best.name, memberOnly: best.memberOnly };
-}
-function canMakeProduct(product, variantRecipe) {
-  const recipe = variantRecipe || product.recipe;
-  if (!recipe || recipe.length === 0) return true;
-  const { ok } = rawMaterialsStore.checkRecipe(recipe, 1);
-  return ok;
-}
 
-/* ─ Shift helpers ─*/
-function getShift() { try { return JSON.parse(localStorage.getItem(SHIFT_KEY) || 'null'); } catch { return null; } }
-function saveShift(d) { localStorage.setItem(SHIFT_KEY, JSON.stringify(d)); }
-function clearShift() { localStorage.removeItem(SHIFT_KEY); }
-function getHeld() { try { return JSON.parse(localStorage.getItem(HELD_KEY) || '[]'); } catch { return []; } }
-function saveHeld(d) { localStorage.setItem(HELD_KEY, JSON.stringify(d)); }
-
-/* ─ BukaShiftModal — with back-to-dashboard escape ─*/
-function BukaShiftModal({ onConfirm, onBack }) {
-  const [modalKas, setModalKas] = useState('');
+function TouchNumpad({ value, onChange }) {
+  function tap(k) {
+    const raw = String(value || '').replace(/\D/g, '');
+    if (k === 'CLR') {
+      onChange('');
+      return;
+    }
+    if (k === 'DEL') {
+      onChange(formatInputRupiah(raw.slice(0, -1)));
+      return;
+    }
+    onChange(formatInputRupiah((raw + k).slice(0, 9)));
+  }
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '000', '0', 'DEL'];
   return (
-    <div className="shift-modal-overlay">
-      <div className="shift-modal">
-        <div className="shift-modal-header">
-          <span className="shift-modal-icon">🔓</span>
-          <div className="shift-modal-title">Buka Shift Kasir</div>
-          <div className="shift-modal-sub">Hitung uang di laci dan masukkan modal awal sebelum memulai transaksi.</div>
-        </div>
-        <form onSubmit={e => { e.preventDefault(); const v = parseRupiah(modalKas); if (isNaN(v)||v<0){toast('Modal tidak valid!','error');return;} onConfirm(v); }}>
-          <div className="shift-modal-body">
-            <div className="form-group">
-              <label className="form-label">Modal Awal Laci Kasir (Rp)</label>
-              <input className="form-control" type="text" inputMode="numeric" value={modalKas} onChange={e=>setModalKas(formatInputRupiah(e.target.value))} placeholder="Contoh: 500.000" style={{fontSize:20,fontWeight:700,textAlign:'right'}} autoFocus required />
-            </div>
-            <div style={{fontSize:12,color:'var(--text-muted)',background:'var(--surface)',borderRadius:8,padding:'10px 14px'}}>💡 Modal awal digunakan untuk rekap kas saat tutup shift.</div>
-          </div>
-          <div className="shift-modal-footer" style={{flexDirection:'column',gap:8}}>
-            <button type="submit" className="btn btn-primary btn-block"><DoorOpen size={16}/> Buka Shift & Mulai Transaksi</button>
-            {onBack && <button type="button" className="btn btn-secondary btn-block" onClick={onBack}><LayoutDashboard size={14}/> Kembali ke Dashboard</button>}
-          </div>
-        </form>
-      </div>
+    <div className="pos-numpad">
+      {keys.map(k => (
+        <button key={k} type="button" className="numpad-key" onClick={() => tap(k)}>
+          {k === 'DEL' ? <Delete size={16} /> : k}
+        </button>
+      ))}
     </div>
   );
 }
 
-
-/* ─ OrderOptionsModal — always shown on product click ─*/
-function OrderOptionsModal({ product, onConfirm, onClose }) {
+function ProductConfigModal({ product, initialItem, rawMaterials, maxPortions, onConfirm, onClose }) {
   const hasVariants = product.variants && product.variants.length > 0;
-  const hasModifiers = product.modifiers && product.modifiers.length > 0;
-  const [selectedVariant, setSelectedVariant] = useState(hasVariants ? null : '__base__');
-  const [selectedMods, setSelectedMods] = useState([]);
-  const [note, setNote] = useState('');
+  const isDrink = isDrinkCategory(product.category);
 
-  const basePrice = selectedVariant && selectedVariant !== '__base__' ? selectedVariant.price : product.price;
-  const modTotal = selectedMods.reduce((s,m) => s + (m.priceAdj||0), 0);
-  const totalPrice = basePrice + modTotal;
+  const [variantName, setVariantName] = useState(
+    initialItem?.variant || (hasVariants ? product.variants[0].name : null)
+  );
+  const [qty, setQty] = useState(initialItem?.qty || 1);
+  const [sugar, setSugar] = useState(
+    initialItem?.customizations?.sugarScale === 0 ? 'No Sugar 0%'
+      : initialItem?.customizations?.sugarScale === 0.5 ? 'Less Sugar 50%'
+      : 'Normal 100%'
+  );
+  const [ice, setIce] = useState(
+    initialItem?.mods?.find(m => m.includes('Ice')) || 'Normal Ice'
+  );
+  const [oatMilk, setOatMilk] = useState(!!initialItem?.customizations?.oatMilk);
+  const [extraShot, setExtraShot] = useState(!!initialItem?.customizations?.extraShot);
+  const [note, setNote] = useState(initialItem?.note || '');
+  const [cupSize, setCupSize] = useState(initialItem?.cupSize || 'regular');
 
-  function toggleMod(mod) {
-    setSelectedMods(prev => prev.find(m=>m.id===mod.id) ? prev.filter(m=>m.id!==mod.id) : [...prev, mod]);
-  }
+  const variant = variantName && hasVariants ? product.variants.find(v => v.name === variantName) : null;
+  const baseRecipe = variant ? variant.recipe : (product.recipe || []);
+  const hasMilk = baseRecipe.some(r => ['rm-003', 'rm-004', 'rm-005'].includes(r.rawMaterialId));
+  const hasSugar = baseRecipe.some(r => ['rm-006', 'rm-007', 'rm-008', 'rm-009', 'rm-010'].includes(r.rawMaterialId));
+  const hasCoffee = baseRecipe.some(r => ['rm-001', 'rm-002'].includes(r.rawMaterialId));
 
-  function handleAdd() {
-    if (hasVariants && !selectedVariant) { toast('Pilih varian terlebih dahulu!','error'); return; }
-    const variant = selectedVariant === '__base__' ? null : selectedVariant;
-    onConfirm({ variant, modifiers: selectedMods, note: note.trim() });
+  const rawMult = Number(product.bigSizeRecipeMultiplier);
+  const bigMultiplier = Number.isFinite(rawMult) && rawMult >= 1 && rawMult <= 3 ? rawMult : 1.35;
+  const recipeMultiplier = isDrink && cupSize === 'big' ? bigMultiplier : 1;
+
+  const oatMat = rawMaterials.find(m => m.id === 'rm-044');
+  const milkQty = baseRecipe
+    .filter(r => ['rm-003', 'rm-004', 'rm-005'].includes(r.rawMaterialId))
+    .reduce((s, r) => s + Math.round(r.qty * recipeMultiplier), 0);
+  const oatAvail = oatMat && oatMat.stock >= Math.max(1, milkQty);
+
+  const customizations = {
+    sugarScale: sugar === 'No Sugar 0%' ? 0 : sugar === 'Less Sugar 50%' ? 0.5 : 1,
+    oatMilk: isDrink && hasMilk ? oatMilk : false,
+    extraShot: isDrink && hasCoffee ? extraShot : false,
+    recipeMultiplier,
+  };
+
+  const basePrice = variant ? variant.price : product.price;
+  const cupSizeOptions = isDrink
+    ? [
+        { id: 'regular', label: 'Regular', priceDelta: 0 },
+        {
+          id: 'big',
+          label: 'Big Size',
+          priceDelta: Number.isFinite(Number(product.bigSizePriceDelta)) && Number(product.bigSizePriceDelta) >= 0
+            ? Math.round(Number(product.bigSizePriceDelta))
+            : 5000,
+        },
+      ]
+    : [];
+  const activeCupOption = cupSizeOptions.find(o => o.id === cupSize) || { priceDelta: 0 };
+  const unitPrice = basePrice
+    + (customizations.oatMilk ? 6000 : 0)
+    + (customizations.extraShot ? 5000 : 0)
+    + activeCupOption.priceDelta;
+  const maxAllowed = Math.max(1, maxPortions(product, variantName, customizations));
+  const noteChips = isDrink ? BEVERAGE_NOTE_CHIPS : FOOD_NOTE_CHIPS;
+
+  function toggleChipInNote(chip) {
+    setNote(prev => {
+      const parts = prev.split(',').map(s => s.trim()).filter(Boolean);
+      if (parts.includes(chip)) return parts.filter(x => x !== chip).join(', ');
+      return [...parts, chip].join(', ');
+    });
   }
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal" style={{maxWidth:440}} onClick={e=>e.stopPropagation()}>
+      <div className={`modal modal-md ${craft.modalAnimated}`} onClick={e => e.stopPropagation()}>
         <div className="modal-header">
-          <div className="modal-title">{CATEGORY_EMOJI[product.category]||'☕'} {product.name}</div>
-          <button className="modal-close" onClick={onClose}><X size={16}/></button>
-        </div>
-        <div className="modal-body" style={{display:'flex',flexDirection:'column',gap:16}}>
-          {/* Variant Selection */}
-          {hasVariants && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <img
+              src={getProductPhoto(product)}
+              alt={product.name}
+              style={{ width: 54, height: 54, borderRadius: 14, objectFit: 'cover' }}
+              onError={e => {
+                e.currentTarget.onerror = null;
+                e.currentTarget.src = getProductRemoteFallback(product);
+              }}
+            />
             <div>
-              <div style={{fontSize:13,fontWeight:600,color:'var(--text-muted)',marginBottom:8}}>Pilih Varian:</div>
-              <div className="variant-grid">
-                {product.variants.map(v => (
-                  <button key={v.name} className={`variant-btn${selectedVariant===v?' selected':''}`} onClick={()=>setSelectedVariant(v)}>
-                    <span className="variant-icon">{v.name==='Hot'?'☕':'🧊'}</span>
-                    <div className="variant-name">{v.name}</div>
-                    <div className="variant-price">{formatCurrency(v.price)}</div>
-                  </button>
-                ))}
+              <div className="modal-title">{product.name}</div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                {product.description} · <strong style={{ color: 'var(--success)' }}>Tersedia {maxAllowed} porsi</strong>
               </div>
             </div>
-          )}
+          </div>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="Tutup">
+            <X size={15} />
+          </button>
+        </div>
 
-          {/* Modifier Selection */}
-          {hasModifiers && (
-            <div>
-              <div style={{fontSize:13,fontWeight:600,color:'var(--text-muted)',marginBottom:8}}>Kustomisasi (opsional):</div>
-              <div style={{display:'flex',flexDirection:'column',gap:6}}>
-                {product.modifiers.map(mod => {
-                  const isOn = !!selectedMods.find(m=>m.id===mod.id);
+        <div className="modal-body">
+          {hasVariants && (
+            <div className="form-group">
+              <label className="form-label">Pilih Penyajian</label>
+              <div className={craft.choiceGrid}>
+                {product.variants.map(v => {
+                  const vMax = maxPortions(product, v.name, customizations);
+                  const active = variantName === v.name;
                   return (
-                    <button key={mod.id} onClick={()=>toggleMod(mod)} style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 14px',borderRadius:8,border:`2px solid ${isOn?'var(--primary)':'var(--border)'}`,background:isOn?'var(--primary-light)':'var(--surface)',cursor:'pointer',transition:'all 0.2s'}}>
-                      <span style={{fontWeight:600,color:isOn?'var(--primary)':'var(--text)',fontSize:13}}>{mod.name}</span>
-                      <span style={{fontSize:12,color:isOn?'var(--primary)':'var(--text-muted)',fontWeight:700}}>{mod.priceAdj>0?`+${formatCurrency(mod.priceAdj)}`:mod.priceAdj<0?`-${formatCurrency(Math.abs(mod.priceAdj))}`:'Gratis'}</span>
+                    <button
+                      key={v.name}
+                      type="button"
+                      disabled={vMax < 1}
+                      onClick={() => {
+                        setVariantName(v.name);
+                        setQty(1);
+                      }}
+                      className={`${craft.choiceBtn} ${active ? craft.choiceBtnActive : ''}`}
+                    >
+                      <span>{v.name === 'Ice' ? 'Dingin (Ice)' : 'Panas (Hot)'}</span>
+                      <span className={`${craft.choiceSub} ${active ? craft.choiceSubActive : ''}`}>
+                        {formatCurrency(v.price)}
+                      </span>
                     </button>
                   );
                 })}
@@ -155,477 +267,1558 @@ function OrderOptionsModal({ product, onConfirm, onClose }) {
             </div>
           )}
 
-          {/* Order Note */}
-          <div>
-            <div style={{fontSize:13,fontWeight:600,color:'var(--text-muted)',marginBottom:8}}>📝 Catatan Pesanan:</div>
-            <textarea className="form-control" value={note} onChange={e=>setNote(e.target.value)} placeholder="Contoh: less sugar, extra hot, tanpa es..." rows={2} style={{minHeight:60,fontSize:13}} />
-          </div>
-
-          {/* Price Summary */}
-          <div style={{padding:'12px 16px',background:'var(--surface)',borderRadius:8,display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-            <span style={{fontWeight:600,color:'var(--text-muted)',fontSize:13}}>Harga:</span>
-            <span style={{fontWeight:800,fontSize:20,color:'var(--primary)'}}>{(hasVariants && !selectedVariant) ? '—' : formatCurrency(totalPrice)}</span>
-          </div>
-        </div>
-        <div className="modal-footer">
-          <button className="btn btn-secondary" onClick={onClose}>Batal</button>
-          <button className="btn btn-primary" onClick={handleAdd} disabled={hasVariants && !selectedVariant}>
-            <ShoppingCart size={14}/> Tambah ke Keranjang
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/* - SplitPaymentModal -*/
-
-/* ─ SplitPaymentModal ─*/
-function SplitPaymentModal({ total, onConfirm, onClose }) {
-  const [splits, setSplits] = useState([{method:'Tunai',amount:''}]);
-  const paid = splits.reduce((s,p)=>s+(parseFloat(p.amount)||0),0);
-  const remaining = total - paid;
-  function addSplit() { setSplits(prev=>[...prev,{method:'QRIS',amount:''}]); }
-  function updateSplit(i,field,val) { setSplits(prev=>prev.map((s,idx)=>idx===i?{...s,[field]:val}:s)); }
-  function removeSplit(i) { if(splits.length>1) setSplits(prev=>prev.filter((_,idx)=>idx!==i)); }
-  function handleConfirm() {
-    if(Math.abs(remaining)>1){toast(`Kurang ${formatCurrency(remaining)} untuk memenuhi total!`,'error');return;}
-    onConfirm(splits);
-  }
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal" onClick={e=>e.stopPropagation()}>
-        <div className="modal-header"><div className="modal-title"><SplitSquareHorizontal size={16} style={{verticalAlign:'middle',marginRight:8}}/>Split Payment</div><button className="modal-close" onClick={onClose}><X size={16}/></button></div>
-        <div className="modal-body">
-          <div style={{background:'var(--surface)',borderRadius:8,padding:14,marginBottom:16,display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-            <span style={{color:'var(--text-muted)'}}>Total Tagihan</span>
-            <span style={{fontWeight:800,fontSize:22,color:'var(--primary)'}}>{formatCurrency(total)}</span>
-          </div>
-          {splits.map((sp,i)=>(
-            <div key={i} style={{display:'grid',gridTemplateColumns:'140px 1fr auto',gap:8,marginBottom:10,alignItems:'flex-end'}}>
-              <div className="form-group" style={{marginBottom:0}}>
-                <label className="form-label">Metode</label>
-                <select className="form-control" value={sp.method} onChange={e=>updateSplit(i,'method',e.target.value)}>
-                  {['Tunai','Kartu','QRIS'].map(m=><option key={m}>{m}</option>)}
-                </select>
+          {cupSizeOptions.length > 0 && (
+            <div className="form-group">
+              <p className="form-label">Ukuran Gelas</p>
+              <div className={craft.choiceGrid}>
+                {cupSizeOptions.map(opt => {
+                  const active = cupSize === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setCupSize(opt.id);
+                        setQty(1);
+                      }}
+                      aria-pressed={active}
+                      className={`${craft.choiceBtn} ${active ? craft.choiceBtnActive : ''}`}
+                    >
+                      <span>{opt.label}</span>
+                      <span className={`${craft.choiceSub} ${active ? craft.choiceSubActive : ''}`}>
+                        {opt.priceDelta > 0 ? `+${formatCurrency(opt.priceDelta)}` : 'Standar'}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-              <div className="form-group" style={{marginBottom:0}}>
-                <label className="form-label">Jumlah (Rp)</label>
-                <input className="form-control" type="number" value={sp.amount} onChange={e=>updateSplit(i,'amount',e.target.value)} placeholder="0" min={0} />
-              </div>
-              <button onClick={()=>removeSplit(i)} style={{background:'none',border:'none',color:'var(--danger)',cursor:'pointer',padding:8,marginBottom:1}}><X size={16}/></button>
             </div>
-          ))}
-          <button onClick={addSplit} className="btn btn-secondary btn-sm" style={{marginBottom:16}}><Plus size={14}/> Tambah Metode</button>
-          <div style={{padding:'12px 16px',background:Math.abs(remaining)<1?'rgba(90,138,60,0.1)':'rgba(184,64,64,0.1)',borderRadius:8,display:'flex',justifyContent:'space-between',fontWeight:700}}>
-            <span>Sisa:</span><span style={{color:Math.abs(remaining)<1?'var(--success)':'var(--danger)'}}>{formatCurrency(Math.abs(remaining))} {remaining>1?'kurang':remaining<-1?'lebih':'PAS ✅'}</span>
-          </div>
-        </div>
-        <div className="modal-footer">
-          <button className="btn btn-secondary" onClick={onClose}>Batal</button>
-          <button className="btn btn-primary" onClick={handleConfirm} disabled={Math.abs(remaining)>1}>✓ Konfirmasi</button>
-        </div>
-      </div>
-    </div>
-  );
-}
+          )}
 
-/* ─ HoldOrderModal ─*/
-function HoldOrderModal({ cart, orderType, onConfirm, onClose }) {
-  const [name, setName] = useState('');
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal" style={{maxWidth:380}} onClick={e=>e.stopPropagation()}>
-        <div className="modal-header"><div className="modal-title"><BookMarked size={16} style={{verticalAlign:'middle',marginRight:8}}/>Simpan Tagihan</div><button className="modal-close" onClick={onClose}><X size={16}/></button></div>
-        <div className="modal-body">
-          <p style={{fontSize:13,color:'var(--text-muted)',marginBottom:16}}>Masukkan nama pelanggan untuk menyimpan tagihan ini:</p>
-          <div className="form-group">
-            <label className="form-label">Nama Pelanggan / Meja</label>
-            <input className="form-control" value={name} onChange={e=>setName(e.target.value)} placeholder="Contoh: Meja 3, Ahmad, dll." autoFocus />
-          </div>
-          <div style={{background:'var(--surface)',borderRadius:8,padding:12,fontSize:13,color:'var(--text-muted)'}}>
-            🛒 {cart.length} item · Tipe: {orderType}
-          </div>
-        </div>
-        <div className="modal-footer">
-          <button className="btn btn-secondary" onClick={onClose}>Batal</button>
-          <button className="btn btn-primary" onClick={()=>{ if(!name.trim()){toast('Masukkan nama!','error');return;} onConfirm(name.trim()); }}>Simpan</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/* ─ RecallOrderModal ─*/
-function RecallOrderModal({ held, onRecall, onDelete, onClose }) {
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal" style={{maxWidth:440}} onClick={e=>e.stopPropagation()}>
-        <div className="modal-header"><div className="modal-title"><List size={16} style={{verticalAlign:'middle',marginRight:8}}/>Daftar Tagihan Tersimpan</div><button className="modal-close" onClick={onClose}><X size={16}/></button></div>
-        <div className="modal-body">
-          {held.length===0
-            ? <div style={{textAlign:'center',padding:24,color:'var(--text-dim)'}}>Tidak ada tagihan tersimpan.</div>
-            : held.map(h=>(
-              <div key={h.id} style={{background:'var(--surface)',borderRadius:10,padding:14,marginBottom:10}}>
-                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
-                  <div>
-                    <div style={{fontWeight:700}}>{h.customerName}</div>
-                    <div style={{fontSize:11,color:'var(--text-muted)'}}>{new Date(h.savedAt).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'})} · {h.orderType} · {h.cart.length} item</div>
-                  </div>
-                  <div style={{fontWeight:800,color:'var(--primary)'}}>{formatCurrency(h.cart.reduce((s,i)=>s+i.subtotal,0))}</div>
-                </div>
-                <div style={{display:'flex',gap:8}}>
-                  <button className="btn btn-primary btn-sm" style={{flex:1}} onClick={()=>onRecall(h)}>Lanjutkan →</button>
-                  <button className="btn btn-danger btn-sm btn-icon" onClick={()=>onDelete(h.id)}><Trash2 size={13}/></button>
-                </div>
+          {isDrink && hasSugar && (
+            <div className="form-group">
+              <label className="form-label">Tingkat Gula</label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                {['Normal 100%', 'Less Sugar 50%', 'No Sugar 0%'].map(s => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setSugar(s)}
+                    className={`btn btn-sm ${sugar === s ? 'btn-primary' : 'btn-secondary'}`}
+                  >
+                    {s.replace(' Sugar', '')}
+                  </button>
+                ))}
               </div>
-            ))
-          }
-        </div>
-        <div className="modal-footer"><button className="btn btn-secondary" onClick={onClose}>Tutup</button></div>
-      </div>
-    </div>
-  );
-}
+            </div>
+          )}
 
-/* ─ Main KasirPage ─*/
-export default function KasirPage() {
-  const [products, setProducts] = useState([]);
-  const [categories, setCategories] = useState([]);
-  const [discounts, setDiscounts] = useState([]);
-  const [customers, setCustomers] = useState([]);
-  const [selectedCustomer, setSelectedCustomer] = useState(null);
-  const [customerSearch, setCustomerSearch] = useState('');
-  const [showCustomerDrop, setShowCustomerDrop] = useState(false);
-  const [search, setSearch] = useState('');
-  const [cat, setCat] = useState('Semua');
-  const [cart, setCart] = useState([]);
-  const [orderType, setOrderType] = useState('Dine-in');
-  const [showPayment, setShowPayment] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState('Tunai');
-  const [cashAmount, setCashAmount] = useState('');
-  const [pointsToRedeem, setPointsToRedeem] = useState(0);
-  const [showReceipt, setShowReceipt] = useState(false);
-  const [lastOrder, setLastOrder] = useState(null);
-  const [, setRawTick] = useState(0);
-  const [showMobileCart, setShowMobileCart] = useState(false);
-  const [shift, setShift] = useState(null);
-  const [orderOptionsProduct, setOrderOptionsProduct] = useState(null);
-  const [showHoldModal, setShowHoldModal] = useState(false);
-  const [showRecallModal, setShowRecallModal] = useState(false);
-  const [heldOrders, setHeldOrders] = useState([]);
-  const [showSplitPayment, setShowSplitPayment] = useState(false);
-  const [splitPayments, setSplitPayments] = useState([]);
-  const [taxRate, setTaxRate] = useState(0.11);
-  const kasirRouter = useRouter();
+          {isDrink && variantName === 'Ice' && (
+            <div className="form-group">
+              <label className="form-label">Tingkat Es</label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                {['Normal Ice', 'Less Ice', 'No Ice'].map(ic => (
+                  <button
+                    key={ic}
+                    type="button"
+                    onClick={() => setIce(ic)}
+                    className={`btn btn-sm ${ice === ic ? 'btn-primary' : 'btn-secondary'}`}
+                  >
+                    {ic}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
-  const isMember = !!selectedCustomer;
+          {isDrink && (hasMilk || hasCoffee) && (
+            <div className="form-group">
+              <label className="form-label">Tambahan (Add-Ons)</label>
+              <div style={{ display: 'grid', gridTemplateColumns: hasMilk && hasCoffee ? '1fr 1fr' : '1fr', gap: 8 }}>
+                {hasMilk && (
+                  <button
+                    type="button"
+                    disabled={!oatAvail && !oatMilk}
+                    onClick={() => setOatMilk(v => !v)}
+                    className={`${craft.choiceBtn} ${oatMilk ? craft.choiceBtnActive : ''}`}
+                  >
+                    <span>Oat Milk {!oatAvail ? '(Habis)' : ''}</span>
+                    <span className={`${craft.choiceSub} ${oatMilk ? craft.choiceSubActive : ''}`}>+Rp 6rb</span>
+                  </button>
+                )}
+                {hasCoffee && (
+                  <button
+                    type="button"
+                    onClick={() => setExtraShot(v => !v)}
+                    className={`${craft.choiceBtn} ${extraShot ? craft.choiceBtnActive : ''}`}
+                  >
+                    <span>Extra Espresso Shot</span>
+                    <span className={`${craft.choiceSub} ${extraShot ? craft.choiceSubActive : ''}`}>+Rp 5rb</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
-  useEffect(() => { const s = getShift(); setShift(s); setHeldOrders(getHeld()); }, []);
-
-  const loadData = useCallback(async () => {
-    const [p, c, d, custs, settings] = await Promise.all([api.getProducts(), api.getCategories(), api.getActiveDiscounts(), api.getCustomers(), api.getSettings()]);
-    setProducts(p); setCategories(['Semua',...c]); setDiscounts(d); setCustomers(custs);
-    if (settings && settings.taxRate !== undefined) setTaxRate(settings.taxRate / 100);
-    setRawTick(t=>t+1);
-  }, []);
-  useEffect(() => { loadData(); }, [loadData]);
-
-  useEffect(() => {
-    setCart(prev => prev.map(item => {
-      const prod = products.find(p=>p.id===item.productId);
-      if (!prod) return item;
-      const disc = calcBestDiscount(prod, discounts, isMember);
-      const effectivePrice = (item.variantPrice !== undefined ? item.variantPrice : prod.price) - disc.amount + (item.modifierAdj||0);
-      return {...item, effectivePrice, discountAmount:disc.amount, discountLabel:disc.label, discountName:disc.name, subtotal:item.qty*effectivePrice};
-    }));
-    setPointsToRedeem(0);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedCustomer]);
-
-  const filtered = products.filter(p =>
-    (cat==='Semua' || p.category===cat) && (!search || p.name.toLowerCase().includes(search.toLowerCase()))
-  );
-
-  /* ─ Shift ─*/
-  function handleBukaShift(modalAwal) {
-    const ns = { modalAwal, openedAt: new Date().toISOString(), cashierName: getUser()?.name||'Kasir', pettyCash: [] };
-    saveShift(ns); setShift(ns);
-    toast(`Shift dibuka. Modal: ${formatCurrency(modalAwal)}`, 'success');
-  }
-
-  /* ─ Product/Cart — ALWAYS open OrderOptionsModal ─*/
-  function handleProductClick(product) {
-    setOrderOptionsProduct(product);
-  }
-  function handleOrderOptionsConfirm({ variant, modifiers, note }) {
-    const product = orderOptionsProduct;
-    setOrderOptionsProduct(null);
-    addToCart(product, variant, modifiers, note);
-  }
-
-  function addToCart(product, variant, selectedMods, note) {
-    const recipe = variant ? variant.recipe : (product.recipe||[]);
-    // Apply modifier recipe adjustments
-    const finalRecipe = [...recipe];
-    (selectedMods||[]).forEach(mod => {
-      if (mod.recipeAdj) mod.recipeAdj.forEach(ra => {
-        const idx = finalRecipe.findIndex(r=>r.rawMaterialId===ra.rawMaterialId);
-        if (idx>=0) finalRecipe[idx]={...finalRecipe[idx], qty: Math.max(0, finalRecipe[idx].qty+(ra.qtyAdj||0))};
-        else finalRecipe.push({rawMaterialId:ra.rawMaterialId, qty:ra.qtyAdj||0});
-      });
-    });
-    const price = variant ? variant.price : product.price;
-    const modLabel = selectedMods&&selectedMods.length>0 ? ` [${selectedMods.map(m=>m.name).join(', ')}]` : '';
-    const modAdj = (selectedMods||[]).reduce((s,m)=>s+(m.priceAdj||0),0);
-    const cartKey = `${product.id}__${variant?.name||'base'}__${selectedMods.map(m=>m.id).join('+')}`;
-    const alreadyInCart = (cart.find(i=>i.cartKey===cartKey)||{qty:0}).qty;
-
-    // BOM check
-    if (finalRecipe && finalRecipe.length>0) {
-      const materials = rawMaterialsStore.getAll();
-      for (const step of finalRecipe) {
-        const mat = materials.find(m=>m.id===step.rawMaterialId);
-        if (mat && mat.stock < step.qty*(alreadyInCart+1)) { toast(`Stok bahan baku tidak cukup: ${mat.name}`, 'error'); return; }
-      }
-    }
-
-    const disc = calcBestDiscount(product, discounts, isMember);
-    const effectivePrice = price - disc.amount + modAdj;
-
-    setCart(prev => {
-      const ex = prev.find(i=>i.cartKey===cartKey);
-      if (ex) { const nq=ex.qty+1; return prev.map(i=>i.cartKey===cartKey?{...i,qty:nq,subtotal:nq*effectivePrice}:i); }
-      return [...prev, { cartKey, productId:product.id, variantName:variant?.name||null, name:`${variant?`${product.name} (${variant.name})`:product.name}${modLabel}`, price, variantPrice:variant?variant.price:undefined, effectivePrice, modifierAdj:modAdj, discountAmount:disc.amount, discountLabel:disc.label, discountName:disc.name, qty:1, subtotal:effectivePrice, category:product.category, recipe:finalRecipe, note:note||'' }];
-    });
-  }
-
-  function updateQty(cartKey, delta) {
-    setCart(prev=>prev.map(i=>{
-      if(i.cartKey!==cartKey) return i;
-      const nq=i.qty+delta; if(nq<=0) return null;
-      return {...i,qty:nq,subtotal:nq*i.effectivePrice};
-    }).filter(Boolean));
-  }
-  function removeItem(cartKey) { setCart(prev=>prev.filter(i=>i.cartKey!==cartKey)); }
-
-
-
-  /* ─ Totals ─*/
-  const subtotalBase = cart.reduce((s,i)=>s+i.subtotal,0);
-  const goFoodSurcharge = orderType==='GoFood' ? Math.round(subtotalBase*GOFOOD_SURCHARGE) : 0;
-  const subtotal = subtotalBase + goFoodSurcharge;
-  const totalItemDiscount = cart.reduce((s,i)=>s+(i.discountAmount||0)*i.qty,0);
-  const pointsDiscount = pointsToRedeem*POINTS_VALUE;
-  const taxPercent = Math.round(taxRate * 100);
-  const tax = Math.round(subtotal*taxRate);
-  const total = Math.max(0, subtotal+tax-pointsDiscount);
-  const change = paymentMethod==='Tunai' ? Math.max(0,parseRupiah(cashAmount)-total) : 0;
-  const maxPoints = selectedCustomer ? Math.min(selectedCustomer.loyaltyPoints, Math.floor((subtotal+tax)/POINTS_VALUE)) : 0;
-  const earnedPoints = Math.floor(total/POINTS_RATE);
-
-
-  function selectCustomer(c) { setSelectedCustomer(c); setCustomerSearch(c.name); setShowCustomerDrop(false); setPointsToRedeem(0); }
-
-  /* ─ Hold Order ─*/
-  function handleHold(customerName) {
-    const held = getHeld();
-    const newHeld = { id: Date.now(), customerName, cart: [...cart], orderType, savedAt: new Date().toISOString() };
-    const updated = [...held, newHeld];
-    saveHeld(updated); setHeldOrders(updated);
-    setCart([]); setShowHoldModal(false);
-    toast(`Tagihan "${customerName}" disimpan!`, 'success');
-  }
-  function handleRecall(held) {
-    if (cart.length>0 && !confirm('Keranjang saat ini akan digantikan. Lanjutkan?')) return;
-    setCart(held.cart); setOrderType(held.orderType);
-    const remaining = heldOrders.filter(h=>h.id!==held.id);
-    saveHeld(remaining); setHeldOrders(remaining);
-    setShowRecallModal(false);
-    toast(`Tagihan "${held.customerName}" dimuat!`, 'success');
-  }
-  function handleDeleteHeld(id) {
-    const remaining = heldOrders.filter(h=>h.id!==id);
-    saveHeld(remaining); setHeldOrders(remaining);
-  }
-
-  /* ─ Payment ─*/
-  async function handlePayment(splits) {
-    const user = getUser();
-    // For cash single-method, validate amount
-    if (!splits && paymentMethod==='Tunai' && parseRupiah(cashAmount)<total) { toast('Uang tidak cukup!','error'); return; }
-    const effectiveSplits = splits || [{method:paymentMethod,amount:total}];
-    const primaryMethod = effectiveSplits.map(s=>s.method).join('+');
-    try {
-      const order = await api.createOrder({
-        items: cart.map(i=>({productId:i.productId,name:i.name,price:i.effectivePrice,originalPrice:i.price,qty:i.qty,subtotal:i.subtotal,discountAmount:i.discountAmount,recipe:i.recipe,note:i.note||''})),
-        paymentMethod: primaryMethod,
-        cashierId:user?.id, cashierName:user?.name,
-        customerId:selectedCustomer?.id||null, customerName:selectedCustomer?.name||null,
-        pointsRedeemed:pointsToRedeem, change, orderType,
-        goFoodSurcharge, splitPayments:effectiveSplits,
-      });
-      setLastOrder({...order, customerName:selectedCustomer?.name});
-      setCart([]); setShowPayment(false); setShowSplitPayment(false); setSplitPayments([]);
-      setCashAmount(''); setPointsToRedeem(0); setSelectedCustomer(null); setCustomerSearch('');
-      toast('Transaksi berhasil! 🎉','success');
-      await loadData(); setShowReceipt(true); setShowMobileCart(false);
-    } catch(e) { toast(e.message,'error'); }
-  }
-
-  const filteredCustomers = customers.filter(c=>!customerSearch||c.name.toLowerCase().includes(customerSearch.toLowerCase())||(c.phone||'').includes(customerSearch)).slice(0,6);
-
-  if (!shift) return <BukaShiftModal onConfirm={handleBukaShift} onBack={()=>kasirRouter.push('/dashboard')}/>;
-
-
-  /* ─ Cart Panel ─*/
-  const CartPanel = (
-    <div className="pos-cart">
-      <div className="cart-header">
-        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-          <div className="cart-title"><ShoppingCart size={18} style={{verticalAlign:'middle',marginRight:8}}/>Keranjang <span style={{color:'var(--primary)'}}>({cart.length})</span></div>
-          <div style={{display:'flex',gap:8}}>
-            {cart.length>0 && <button onClick={()=>setCart([])} style={{background:'none',border:'none',color:'var(--text-dim)',cursor:'pointer',fontSize:12}}>Kosongkan</button>}
+          <div className="form-group" style={{ marginBottom: 0 }}>
+            <label className="form-label">
+              <MessageSquarePlus size={12} style={{ verticalAlign: -1, marginRight: 5 }} />
+              Catatan Tambahan / Request Pelanggan (Opsional)
+            </label>
+            <input
+              className="form-control"
+              value={note}
+              onChange={e => setNote(e.target.value)}
+              placeholder="Contoh: Es dipisah, disajikan hangat, tanpa sedotan..."
+              maxLength={90}
+            />
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+              {noteChips.map(chip => {
+                const active = note.split(',').map(s => s.trim()).includes(chip);
+                return (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => toggleChipInNote(chip)}
+                    className={`badge ${active ? 'badge-accent' : 'badge-muted'}`}
+                    style={{ border: 'none', cursor: 'pointer', padding: '5px 10px' }}
+                  >
+                    {active ? '✓ ' : '+ '}{chip}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
-        {isMember && <div style={{marginTop:6,fontSize:12,color:'var(--success)'}}>👤 {selectedCustomer.name} — member aktif</div>}
-        {/* Shift info */}
-        <div style={{marginTop:8,padding:'6px 10px',background:'var(--surface)',borderRadius:6,fontSize:11,color:'var(--text-muted)',display:'flex',alignItems:'center',gap:6}}>
-          <Clock size={11}/>Shift: {new Date(shift.openedAt).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'})}
-          <span style={{marginLeft:'auto',color:'var(--accent)',fontWeight:600}}>Modal: {formatCurrency(shift.modalAwal)}</span>
-        </div>
-        {/* Order Type */}
-        <div style={{marginTop:8,display:'flex',gap:6}}>
-          {[['Dine-in','🍽️',UtensilsCrossed],['Takeaway','🥡',Package2],['GoFood','🛵',Bike]].map(([t,em,Icon])=>(
-            <button key={t} onClick={()=>setOrderType(t)} style={{flex:1,padding:'7px 4px',borderRadius:8,border:`2px solid ${orderType===t?'var(--primary)':'var(--border)'}`,background:orderType===t?'var(--primary-light)':'var(--surface)',cursor:'pointer',fontSize:11,fontWeight:700,color:orderType===t?'var(--primary)':'var(--text-muted)',transition:'all 0.2s',display:'flex',alignItems:'center',justifyContent:'center',gap:4}}>
-              {em} {t}
+
+        <div className="modal-footer" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="enozom-stepper" style={{ padding: 5 }}>
+            <button type="button" className="enozom-step-btn" onClick={() => setQty(q => Math.max(1, q - 1))}>
+              <Minus size={14} />
             </button>
-          ))}
-        </div>
-        {orderType==='GoFood' && <div style={{marginTop:6,fontSize:11,color:'var(--accent)',background:'rgba(201,136,46,0.1)',padding:'4px 8px',borderRadius:6}}>🛵 GoFood: +20% surcharge diterapkan</div>}
-        {orderType==='Takeaway' && <div style={{marginTop:6,fontSize:11,color:'var(--text-muted)',background:'var(--surface)',padding:'4px 8px',borderRadius:6}}>🥡 Takeaway: stok Cup/Packaging akan dipotong</div>}
-        {/* Hold / Recall buttons */}
-        <div style={{marginTop:8,display:'flex',gap:6}}>
-          <button onClick={()=>{ if(cart.length===0){toast('Keranjang kosong!','error');return;} setShowHoldModal(true); }} className="btn btn-secondary btn-sm" style={{flex:1,fontSize:11}}><BookMarked size={12}/> Simpan</button>
-          <button onClick={()=>setShowRecallModal(true)} className="btn btn-secondary btn-sm" style={{flex:1,fontSize:11,position:'relative'}}>
-            <List size={12}/> Tagihan {heldOrders.length>0&&<span style={{background:'var(--primary)',color:'white',borderRadius:10,padding:'0 5px',fontSize:10,fontWeight:800,marginLeft:4}}>{heldOrders.length}</span>}
-          </button>
-          <button onClick={()=>kasirRouter.push('/shift')} className="btn btn-secondary btn-sm" style={{flex:1,fontSize:11}}><Clock size={12}/> Shift</button>
-        </div>
-      </div>
-
-      {cart.length===0
-        ? <div className="cart-empty"><div className="cart-empty-icon">🛒</div><div>Keranjang kosong</div><div style={{fontSize:13}}>Klik produk untuk menambahkan</div></div>
-        : <div className="cart-items">
-          {cart.map(item=>(
-            <div key={item.cartKey} className="cart-item" style={{flexWrap:'wrap'}}>
-              <div style={{width:32,height:32,borderRadius:8,background:'var(--surface)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,fontSize:16}}>{CATEGORY_EMOJI[item.category]||'📦'}</div>
-              <div style={{flex:1,minWidth:0}}>
-                <div className="cart-item-name">{item.name}</div>
-                <div className="cart-item-price">{formatCurrency(item.effectivePrice)}{item.discountAmount>0&&<span style={{color:'var(--success)',marginLeft:6,fontSize:11}}>-{item.discountLabel}</span>}</div>
-                {item.note && <div className="cart-item-note">📝 {item.note}</div>}
-              </div>
-              <div className="qty-control">
-                <button className="qty-btn" onClick={()=>updateQty(item.cartKey,-1)}><Minus size={12}/></button>
-                <span className="qty-value">{item.qty}</span>
-                <button className="qty-btn" onClick={()=>updateQty(item.cartKey,1)}><Plus size={12}/></button>
-              </div>
-              <div className="cart-item-total">{formatCurrency(item.subtotal)}</div>
-              <button className="cart-remove" onClick={()=>removeItem(item.cartKey)}><Trash2 size={14}/></button>
-            </div>
-          ))}
-        </div>}
-
-      <div className="cart-summary">
-        <div className="summary-row"><span>Subtotal</span><span>{formatCurrency(subtotalBase+totalItemDiscount)}</span></div>
-        {totalItemDiscount>0 && <div className="summary-row discount-row"><span>🏷️ Diskon Produk</span><span>-{formatCurrency(totalItemDiscount)}</span></div>}
-        {goFoodSurcharge>0 && <div className="summary-row" style={{color:'var(--accent)'}}><span>🛵 GoFood +20%</span><span>+{formatCurrency(goFoodSurcharge)}</span></div>}
-        {isMember && cart.length>0 && (
-          <div style={{background:'var(--surface)',borderRadius:8,padding:'10px 12px',marginBottom:8}}>
-            <div style={{fontSize:12,fontWeight:600,color:'var(--accent)',marginBottom:6}}><Star size={12} style={{verticalAlign:'middle',marginRight:4}}/>Tukar Poin (maks. {maxPoints} poin)</div>
-            <div style={{display:'flex',alignItems:'center',gap:8}}>
-              <input type="range" min={0} max={maxPoints} value={pointsToRedeem} onChange={e=>setPointsToRedeem(parseInt(e.target.value))} style={{flex:1,accentColor:'var(--accent)'}} disabled={maxPoints===0}/>
-              <span style={{fontWeight:700,color:'var(--accent)',fontSize:13,minWidth:60,textAlign:'right'}}>{pointsToRedeem} poin</span>
-            </div>
-            {pointsToRedeem>0 && <div style={{fontSize:12,color:'var(--success)',marginTop:4}}>-{formatCurrency(pointsDiscount)} dari {pointsToRedeem} poin</div>}
+            <span className="tabular" style={{ fontWeight: 800, fontSize: 14, minWidth: 26, textAlign: 'center' }}>
+              {qty}
+            </span>
+            <button type="button" className="enozom-step-btn plus" onClick={() => setQty(q => Math.min(maxAllowed, q + 1))}>
+              <Plus size={14} />
+            </button>
           </div>
-        )}
-        {pointsDiscount>0 && <div className="summary-row discount-row"><span>⭐ Poin Ditukar</span><span>-{formatCurrency(pointsDiscount)}</span></div>}
-        <div className="summary-row"><span>Pajak ({taxPercent}%)</span><span>{formatCurrency(tax)}</span></div>
-        {isMember && cart.length>0 && <div style={{fontSize:12,color:'var(--accent)',textAlign:'right',marginBottom:4}}>+{earnedPoints} poin akan diperoleh</div>}
-        <div className="summary-row total"><span>Total</span><span>{formatCurrency(total)}</span></div>
-        <button className="pay-btn" disabled={cart.length===0} onClick={()=>setShowPayment(true)}>💳 Proses Pembayaran</button>
-
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn btn-secondary btn-pill" onClick={onClose}>Batal</button>
+            <button
+              type="button"
+              className="btn btn-primary btn-pill"
+              onClick={() => onConfirm({
+                editKey: initialItem?.key || null,
+                initialFulfillment: initialItem?.fulfillmentType || null,
+                variantName,
+                qty,
+                unitPrice,
+                cupSize,
+                note: note.trim(),
+                customizations,
+                addons: {
+                  sugar: isDrink && hasSugar ? sugar : 'Normal 100%',
+                  ice: isDrink && variantName === 'Ice' ? ice : 'Normal Ice',
+                  milk: customizations.oatMilk ? 'Oat Milk' : 'Regular',
+                  extraShot: customizations.extraShot,
+                },
+              })}
+            >
+              {initialItem ? 'Simpan Perubahan' : 'Tambah Pesanan'} · {formatCurrency(unitPrice * qty)}
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
+}
+
+function CustomerMemberModal({ customers, currentCustomerId, user, onSelectMember, onMemberCreated, onClose }) {
+  const [tab, setTab] = useState('search');
+  const [query, setQuery] = useState('');
+  const [regName, setRegName] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter(c =>
+      c.name.toLowerCase().includes(q) ||
+      (c.phone && c.phone.includes(q))
+    );
+  }, [customers, query]);
+
+  async function handleRegister(e) {
+    e.preventDefault();
+    if (!regName.trim() || !regPhone.trim()) {
+      toast('Nama lengkap dan Nomor HP wajib diisi', 'warning');
+      return;
+    }
+    setSaving(true);
+    try {
+      const created = await api.createCustomer({
+        name: regName.trim(),
+        phone: regPhone.trim(),
+        email: regEmail.trim(),
+        actor: user?.username || 'kasir',
+        actorRole: user?.role || 'cashier',
+      });
+      toast(`Member "${created.name}" berhasil terdaftar & dipilih`, 'success');
+      onMemberCreated(created);
+    } catch (err) {
+      toast(err.message || 'Gagal mendaftarkan member', 'error');
+    }
+    setSaving(false);
+  }
 
   return (
-    <div className="pos-layout">
-      {/* LEFT: Products */}
-      <div className="pos-products">
-        {/* Customer Selector */}
-        <div style={{marginBottom:12,position:'relative'}}>
-          <div style={{display:'flex',gap:8,alignItems:'center'}}>
-            <UserCheck size={16} style={{color:isMember?'var(--success)':'var(--text-dim)',flexShrink:0}}/>
-            <div style={{flex:1,position:'relative'}}>
-              <input className="form-control" placeholder="Cari pelanggan / member (opsional)..." value={customerSearch} onChange={e=>{setCustomerSearch(e.target.value);setShowCustomerDrop(true);if(!e.target.value){setSelectedCustomer(null);setPointsToRedeem(0);}}} onFocus={()=>setShowCustomerDrop(true)} style={{paddingRight:isMember?130:12}}/>
-              {isMember && (
-                <div style={{position:'absolute',right:8,top:'50%',transform:'translateY(-50%)',display:'flex',alignItems:'center',gap:6}}>
-                  <span style={{background:'rgba(90,138,60,0.15)',color:'var(--success)',fontSize:11,fontWeight:700,padding:'2px 8px',borderRadius:20}}>✓ Member</span>
-                  <button onClick={()=>{setSelectedCustomer(null);setCustomerSearch('');setPointsToRedeem(0);}} style={{background:'none',border:'none',color:'var(--text-dim)',cursor:'pointer'}}><X size={14}/></button>
+    <div className="modal-overlay" onClick={onClose}>
+      <div className={`modal modal-md ${craft.modalAnimated}`} onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <div>
+            <div className="modal-title">Pelanggan & Member</div>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Pilih akun member untuk poin loyalitas atau lanjut sebagai tamu umum
+            </div>
+          </div>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="Tutup">
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="modal-body">
+          <div className="seg-tabs" style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', marginBottom: 14 }}>
+            <button type="button" className={`seg-tab${tab === 'search' ? ' active' : ''}`} onClick={() => setTab('search')}>
+              Cari Member ({customers.length})
+            </button>
+            <button type="button" className={`seg-tab${tab === 'register' ? ' active' : ''}`} onClick={() => setTab('register')}>
+              + Member Baru
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className={craft.guestResetBtn}
+            onClick={() => onSelectMember(null)}
+          >
+            Gunakan Tamu (Umum)
+          </button>
+
+          {tab === 'search' && (
+            <>
+              <div style={{ position: 'relative', marginBottom: 12 }}>
+                <Search size={15} style={{ position: 'absolute', left: 13, top: 12.5, color: 'var(--text-dim)' }} />
+                <input
+                  className="form-control"
+                  style={{ paddingLeft: 36 }}
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                  placeholder="Cari nama pelanggan atau nomor HP (08xx)..."
+                  autoFocus
+                />
+              </div>
+
+              <div style={{ maxHeight: 280, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {filtered.map(c => {
+                  const selected = c.id === currentCustomerId;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => onSelectMember(c.id)}
+                      className={`btn ${selected ? 'btn-primary' : 'btn-secondary'}`}
+                      style={{ width: '100%', justifyContent: 'space-between', padding: '11px 14px', borderRadius: 14 }}
+                    >
+                      <div style={{ textAlign: 'left' }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 800 }}>{c.name}</div>
+                        <div style={{ fontSize: 11.5, opacity: selected ? 0.9 : 0.7 }}>{c.phone || 'Member Welasih'}</div>
+                      </div>
+                      <span className={`badge ${selected ? 'badge-muted' : 'badge-accent'}`}>
+                        <Star size={11} /> {formatNumber(c.loyaltyPoints)} Poin
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {!filtered.length && (
+                  <div style={{ textAlign: 'center', padding: '22px 12px', color: 'var(--text-muted)', fontSize: 13 }}>
+                    <p style={{ marginBottom: 10 }}>Member <strong>&ldquo;{query}&rdquo;</strong> belum terdaftar.</p>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm btn-pill"
+                      onClick={() => {
+                        if (/^\d+$/.test(query.trim())) setRegPhone(query.trim());
+                        else setRegName(query.trim());
+                        setTab('register');
+                      }}
+                    >
+                      <UserPlus size={14} /> Daftarkan sebagai Member Baru
+                    </button>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {tab === 'register' && (
+            <form onSubmit={handleRegister}>
+              <div className="form-group">
+                <label className="form-label">Nama Lengkap Pelanggan *</label>
+                <input
+                  className="form-control"
+                  value={regName}
+                  onChange={e => setRegName(e.target.value)}
+                  placeholder="Contoh: Rina Kusuma"
+                  autoFocus
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Nomor WhatsApp / HP *</label>
+                <input
+                  className="form-control tabular"
+                  inputMode="tel"
+                  value={regPhone}
+                  onChange={e => setRegPhone(e.target.value)}
+                  placeholder="Contoh: 081234567890"
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Email (Opsional)</label>
+                <input
+                  className="form-control"
+                  type="email"
+                  value={regEmail}
+                  onChange={e => setRegEmail(e.target.value)}
+                  placeholder="rina@email.com"
+                />
+              </div>
+              <button type="submit" className="btn btn-primary btn-pill btn-block" style={{ height: 44 }} disabled={saving}>
+                <UserPlus size={15} /> {saving ? 'Menyimpan...' : 'Simpan & Pasang ke Pesanan'}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PromoPickerModal({ discounts, appliedDiscount, subtotal, hasMember, onApply, onClear, onClose }) {
+  const [codeInput, setCodeInput] = useState('');
+  const today = new Date().toISOString().split('T')[0];
+
+  const validDiscounts = discounts.filter(d =>
+    d.isActive &&
+    (!d.startDate || d.startDate <= today) &&
+    (!d.endDate || d.endDate >= today)
+  );
+
+  function tryCode(e) {
+    e.preventDefault();
+    const q = codeInput.trim().toLowerCase();
+    if (!q) return;
+    const found = validDiscounts.find(d =>
+      (d.code && d.code.toLowerCase() === q) ||
+      d.name.toLowerCase().includes(q)
+    );
+    if (!found) {
+      toast('Kode voucer tidak ditemukan atau sudah kedaluwarsa', 'error');
+      return;
+    }
+    if (found.memberOnly && !hasMember) {
+      toast('Voucer ini khusus pelanggan Member', 'warning');
+      return;
+    }
+    if ((found.minPurchase || 0) > subtotal) {
+      toast(`Minimum subtotal belanja ${formatCurrency(found.minPurchase)}`, 'warning');
+      return;
+    }
+    onApply(found);
+  }
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className={`modal ${craft.modalAnimated}`} onClick={e => e.stopPropagation()} style={{ maxWidth: 460 }}>
+        <div className="modal-header">
+          <div>
+            <div className="modal-title">Voucer & Diskon</div>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Subtotal pesanan saat ini: <strong>{formatCurrency(subtotal)}</strong>
+            </div>
+          </div>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="Tutup">
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="modal-body">
+          <form onSubmit={tryCode} style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+            <input
+              className="form-control"
+              value={codeInput}
+              onChange={e => setCodeInput(e.target.value)}
+              placeholder="Ketik kode promo (mis: HAPPY15 / SORE5K)..."
+            />
+            <button type="submit" className="btn btn-primary" style={{ borderRadius: 12 }}>Pakai</button>
+          </form>
+
+          {validDiscounts.map(d => {
+            const needMember = d.memberOnly && !hasMember;
+            const needMin = (d.minPurchase || 0) > subtotal;
+            const disabled = needMember || needMin;
+            const isSelected = appliedDiscount?.id === d.id;
+
+            return (
+              <div key={d.id} className={`voucher-ticket${isSelected ? ' active' : ''}`} style={{ opacity: disabled ? 0.58 : 1 }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 800 }}>{d.name}</span>
+                    {d.code && <span className="badge badge-accent">{d.code}</span>}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
+                    Potongan {d.type === 'percent' ? `${d.value}%` : `${formatCurrency(d.value)} / transaksi`}
+                    {d.minPurchase > 0 ? ` · Min. ${formatCurrency(d.minPurchase)}` : ' · Tanpa min. belanja'}
+                    {d.memberOnly ? ' · Khusus Member' : ''}
+                  </div>
+                  {needMember && (
+                    <div style={{ fontSize: 11, color: 'var(--warning)', fontWeight: 700, marginTop: 3 }}>
+                      Pilih pelanggan Member terlebih dahulu
+                    </div>
+                  )}
+                  {!needMember && needMin && (
+                    <div style={{ fontSize: 11, color: 'var(--warning)', fontWeight: 700, marginTop: 3 }}>
+                      Kurang {formatCurrency(d.minPurchase - subtotal)} lagi
+                    </div>
+                  )}
+                </div>
+
+                {isSelected ? (
+                  <button type="button" className="btn btn-danger btn-xs" onClick={onClear}>Lepas</button>
+                ) : (
+                  <button type="button" className="btn btn-primary btn-xs" disabled={disabled} onClick={() => onApply(d)}>
+                    Gunakan
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CenteredPaymentModal({
+  totals,
+  cart,
+  orderType,
+  tableTag,
+  customerLabel,
+  settings,
+  appliedDiscount,
+  redeemPoints,
+  onTogglePoints,
+  onSubmit,
+  onClose,
+  processing,
+}) {
+  const [baseMethod, setBaseMethod] = useState('Tunai');
+  const [splitWithCash, setSplitWithCash] = useState(false);
+  const [cashGiven, setCashGiven] = useState('');
+  const [splitNonCash, setSplitNonCash] = useState('');
+  const [splitCash, setSplitCash] = useState('');
+  const [edcBank, setEdcBank] = useState('BCA');
+  const [edcApproval, setEdcApproval] = useState('');
+
+  const dineInLabel = resolveOrderLabel({
+    orderType,
+    enableTableNumber: !!(settings && settings.enableTableNumber),
+    tableNumber: tableTag,
+    guestLabel: customerLabel,
+  });
+  const orderLabel = orderType === 'Dine-in'
+    ? dineInLabel
+    : String(customerLabel || '').trim().slice(0, 40);
+  const serviceBadgeText = [orderType, orderLabel].filter(Boolean).join(' · ');
+
+  const total = totals.total;
+  const effectiveMethod = baseMethod === 'Tunai' ? 'Tunai' : splitWithCash ? `Tunai+${baseMethod}` : baseMethod;
+  const given = parseRupiah(cashGiven);
+  const splitO = parseRupiah(splitNonCash);
+  const splitC = parseRupiah(splitCash);
+
+  let cashPortion = total;
+  let qrisPortion = 0;
+  if (effectiveMethod === 'QRIS') {
+    cashPortion = 0;
+    qrisPortion = total;
+  } else if (effectiveMethod === 'EDC') {
+    cashPortion = 0;
+  } else if (effectiveMethod === 'Tunai+QRIS') {
+    qrisPortion = Math.min(total, splitO);
+    cashPortion = Math.max(0, total - qrisPortion);
+  } else if (effectiveMethod === 'Tunai+EDC') {
+    cashPortion = Math.max(0, total - Math.min(total, splitO));
+  }
+
+  const change = effectiveMethod === 'Tunai'
+    ? given - total
+    : splitWithCash
+      ? splitC - cashPortion
+      : 0;
+
+  const suggestions = useMemo(() => smartCashSuggestions(total), [total]);
+
+  function handleConfirm() {
+    if (effectiveMethod === 'Tunai' && total > 0 && given < total) {
+      toast('Uang tunai diterima masih kurang dari total tagihan', 'error');
+      return;
+    }
+    if (splitWithCash && (splitO <= 0 || splitO >= total)) {
+      toast(`Isi nominal ${baseMethod} sebagian (lebih kecil dari total tagihan)`, 'warning');
+      return;
+    }
+    if (splitWithCash && splitC < cashPortion) {
+      toast('Uang tunai pendamping kurang dari sisa tagihan tunai', 'error');
+      return;
+    }
+    const received = effectiveMethod === 'Tunai'
+      ? (total > 0 ? given : 0)
+      : splitWithCash
+        ? splitC
+        : total;
+    onSubmit({
+      paymentMethod: effectiveMethod,
+      cashAmount: cashPortion,
+      qrisAmount: qrisPortion,
+      cashReceived: received,
+      changeDue: Math.max(0, change),
+      edcBank: baseMethod === 'EDC' ? edcBank : null,
+      edcApproval: baseMethod === 'EDC' ? edcApproval.trim() : null,
+    });
+  }
+
+  return (
+    <div className="modal-overlay" onClick={() => !processing && onClose()}>
+      <div className={`modal modal-pay ${craft.modalAnimated}`} onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title">Penyelesaian Pembayaran</div>
+          <button type="button" className="modal-close" onClick={onClose} disabled={processing} aria-label="Tutup">
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="modal-body">
+          <div className="pay-modal-grid">
+            <div className="pay-summary-box">
+              <div style={{ overflowY: 'auto', paddingRight: 4, marginBottom: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+                  <div className="form-label" style={{ marginBottom: 0 }}>
+                    Rincian Menu ({cart.reduce((s, i) => s + i.qty, 0)} Item)
+                  </div>
+                  <span className="badge badge-muted" style={{ flexShrink: 0 }}>
+                    {serviceBadgeText}
+                  </span>
+                </div>
+                {cart.map(it => {
+                  const itemMode = it.fulfillmentType || orderType;
+                  const detailParts = [
+                    it.cupSize && isDrinkCategory(it.category) ? (it.cupSize === 'big' ? 'Big Size' : 'Regular') : null,
+                    ...(it.mods || []).filter(m => !/^(big size|regular)$/i.test(m)),
+                    itemMode !== orderType ? itemMode : null,
+                  ].filter(Boolean);
+                  return (
+                    <div key={it.key} style={{ padding: '7px 0', borderBottom: '1px solid var(--border)', fontSize: 12.5 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                        <span>{it.qty}x {it.name}{it.variant ? ` (${it.variant})` : ''}</span>
+                        <span className="tabular">{formatCurrency(it.subtotal)}</span>
+                      </div>
+                      {detailParts.length > 0 && (
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{detailParts.join(' · ')}</div>
+                      )}
+                      {it.note && (
+                        <div style={{ fontSize: 11, color: 'var(--accent)', fontStyle: 'italic' }}>Catatan: {it.note}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div>
+                {totals.customer && totals.customer.loyaltyPoints > 0 && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 11px', borderRadius: 12, background: redeemPoints ? 'var(--success-bg)' : 'var(--surface)', border: '1px solid var(--border)', marginBottom: 10, fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={redeemPoints} onChange={e => onTogglePoints(e.target.checked)} />
+                    <Star size={13} color="var(--warning)" />
+                    <span style={{ flex: 1 }}>Tukar {totals.customer.loyaltyPoints} Poin</span>
+                    <span style={{ color: 'var(--success)' }}>
+                      -{formatCurrency(Math.min(totals.customer.loyaltyPoints * (settings.pointsValue || POINTS_VALUE), Math.max(0, totals.subtotal - totals.itemDiscount)))}
+                    </span>
+                  </label>
+                )}
+
+                <div style={{ borderTop: '1px dashed var(--border-strong)', paddingTop: 10, fontSize: 12.5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)', marginBottom: 4 }}>
+                    <span>Subtotal</span>
+                    <span className="tabular">{formatCurrency(totals.subtotal)}</span>
+                  </div>
+                  {totals.itemDiscount > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--success)', marginBottom: 4 }}>
+                      <span>Diskon Promo{appliedDiscount?.name ? ` (${appliedDiscount.name})` : ''}</span>
+                      <span className="tabular">-{formatCurrency(totals.itemDiscount)}</span>
+                    </div>
+                  )}
+                  {totals.pointsDiscount > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--success)', marginBottom: 4 }}>
+                      <span>Potongan Poin ({totals.pointsUsed}p)</span>
+                      <span className="tabular">-{formatCurrency(totals.pointsDiscount)}</span>
+                    </div>
+                  )}
+                  {totals.packagingFee > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)', marginBottom: 4 }}>
+                      <span>Biaya Kemasan ({totals.packagingQty}x)</span>
+                      <span className="tabular">{formatCurrency(totals.packagingFee)}</span>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: 18, fontWeight: 800, marginTop: 6 }}>
+                    <span>Total Tagihan</span>
+                    <span className="tabular" style={{ color: 'var(--accent)', fontSize: 22 }}>{formatCurrency(total)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="form-label">Metode Pembayaran</div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 12 }}>
+                {CORE_PAYMENTS.map(m => {
+                  const Icon = m.icon;
+                  const active = baseMethod === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setBaseMethod(m.id);
+                        if (m.id === 'Tunai') setSplitWithCash(false);
+                      }}
+                      className={`btn ${active ? 'btn-primary' : 'btn-secondary'}`}
+                      style={{ flexDirection: 'column', gap: 3, padding: '10px 6px', borderRadius: 16 }}
+                    >
+                      <Icon size={18} />
+                      <span style={{ fontSize: 13 }}>{m.label}</span>
+                      <span style={{ fontSize: 10, opacity: active ? 0.88 : 0.6, fontWeight: 600 }}>{m.sub}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {baseMethod !== 'Tunai' && total > 0 && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 12, background: splitWithCash ? 'var(--accent-subtle)' : 'var(--surface-subtle)', border: '1px solid var(--border)', fontSize: 12, fontWeight: 700, marginBottom: 12, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={splitWithCash} onChange={e => setSplitWithCash(e.target.checked)} />
+                  <Split size={14} color="var(--accent)" />
+                  <span>Split Bill (Sebagian Tunai + Sebagian {baseMethod})</span>
+                </label>
+              )}
+
+              {effectiveMethod === 'Tunai' && (
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+                    <label className="form-label" style={{ marginBottom: 0 }}>Nominal Tunai Diterima (Rp)</label>
+                    {cashGiven && (
+                      <button type="button" className="btn btn-secondary btn-xs" onClick={() => setCashGiven('')}>
+                        Bersihkan
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    className="form-control tabular"
+                    inputMode="numeric"
+                    value={cashGiven}
+                    onChange={e => setCashGiven(formatInputRupiah(e.target.value))}
+                    placeholder="Masukkan nominal uang diterima"
+                    style={{ textAlign: 'right', fontSize: 18, fontWeight: 800, height: 44 }}
+                  />
+                  <div className="denom-grid">
+                    <button type="button" className="denom-btn" onClick={() => setCashGiven(formatInputRupiah(String(total)))}>
+                      Uang Pas
+                    </button>
+                    {suggestions.map(nom => (
+                      <button key={nom} type="button" className="denom-btn" onClick={() => setCashGiven(formatInputRupiah(String(nom)))}>
+                        Rp {formatNumber(nom / 1000)}rb
+                      </button>
+                    ))}
+                  </div>
+
+                  <TouchNumpad value={cashGiven} onChange={setCashGiven} />
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginTop: 10,
+                      padding: '10px 14px',
+                      borderRadius: 14,
+                      background: given >= total ? 'var(--success-bg)' : 'var(--surface-subtle)',
+                      color: given >= total ? 'var(--success)' : 'var(--text-muted)',
+                      fontWeight: 800,
+                      fontSize: 13.5,
+                    }}
+                  >
+                    <span>{given >= total ? 'Uang Kembalian' : 'Menunggu Nominal'}</span>
+                    <span className="tabular" style={{ fontSize: 16 }}>
+                      {given >= total ? formatCurrency(change) : given > 0 ? `Kurang ${formatCurrency(total - given)}` : formatCurrency(0)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {baseMethod === 'QRIS' && !splitWithCash && (
+                <div className="qr-card" style={{ padding: 20 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 10 }}>QRIS Dinamis Welasih Coffee</div>
+                  <div className="qr-box">
+                    <QRMatrix data={`WELASIH|${total}`} size={148} />
+                  </div>
+                  <div style={{ fontSize: 18, fontWeight: 800, color: 'var(--accent)', marginTop: 10 }} className="tabular">
+                    {formatCurrency(total)}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
+                    NMID: ID102908821901 · Otomatis Terverifikasi
+                  </div>
+                </div>
+              )}
+
+              {baseMethod === 'EDC' && (
+                <div style={{ background: 'var(--surface-subtle)', borderRadius: 16, padding: 14, marginBottom: splitWithCash ? 10 : 0 }}>
+                  <label className="form-label">Pilih Mesin Terminal Bank</label>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginBottom: 12 }}>
+                    {EDC_BANKS.map(b => (
+                      <button
+                        key={b}
+                        type="button"
+                        className={`btn btn-sm ${edcBank === b ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => setEdcBank(b)}
+                      >
+                        {b}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="form-label">Nomor Approval Struk EDC (Opsional)</label>
+                  <input
+                    className="form-control tabular"
+                    value={edcApproval}
+                    onChange={e => setEdcApproval(e.target.value)}
+                    placeholder="Contoh: 482910"
+                    maxLength={8}
+                    style={{ background: 'var(--surface)' }}
+                  />
+                </div>
+              )}
+
+              {splitWithCash && (
+                <div style={{ background: 'var(--surface-subtle)', borderRadius: 16, padding: 14 }}>
+                  <div className="form-group">
+                    <label className="form-label">1. Nominal via {baseMethod} (Rp)</label>
+                    <input
+                      className="form-control tabular"
+                      style={{ background: 'var(--surface)', textAlign: 'right', fontWeight: 800 }}
+                      value={splitNonCash}
+                      onChange={e => {
+                        const f = formatInputRupiah(e.target.value);
+                        setSplitNonCash(f);
+                        setSplitCash(formatInputRupiah(String(Math.max(0, total - parseRupiah(f)))));
+                      }}
+                      placeholder="0"
+                    />
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 6 }}>
+                    <label className="form-label">2. Sisa Tagihan Tunai ({formatCurrency(cashPortion)}) - Uang Diterima</label>
+                    <input
+                      className="form-control tabular"
+                      style={{ background: 'var(--surface)', textAlign: 'right', fontWeight: 800 }}
+                      value={splitCash}
+                      onChange={e => setSplitCash(formatInputRupiah(e.target.value))}
+                      placeholder="0"
+                    />
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700, color: 'var(--success)' }}>
+                    <span>Masuk Kas Laci: {formatCurrency(cashPortion)}</span>
+                    <span>Kembalian: {formatCurrency(Math.max(0, change))}</span>
+                  </div>
                 </div>
               )}
             </div>
           </div>
-          {isMember && <div style={{marginTop:6,padding:'6px 12px',background:'rgba(90,138,60,0.08)',border:'1px solid rgba(90,138,60,0.2)',borderRadius:8,fontSize:12,color:'var(--success)',display:'flex',gap:16,alignItems:'center'}}>
-            <span>⭐ {selectedCustomer.loyaltyPoints} poin</span><span>•</span><span>💰 {formatCurrency(selectedCustomer.loyaltyPoints*POINTS_VALUE)} dapat ditukar</span><span>•</span><span>🛒 {selectedCustomer.totalVisits} kunjungan</span>
-          </div>}
-          {showCustomerDrop&&customerSearch&&!isMember&&filteredCustomers.length>0 && (
-            <div style={{position:'absolute',top:'100%',left:0,right:0,zIndex:50,background:'var(--card-bg)',border:'1px solid var(--border)',borderRadius:10,marginTop:4,overflow:'hidden',boxShadow:'var(--shadow)'}}>
-              {filteredCustomers.map(c=>(
-                <div key={c.id} onClick={()=>selectCustomer(c)} style={{padding:'10px 16px',cursor:'pointer',display:'flex',justifyContent:'space-between',alignItems:'center'}} onMouseEnter={e=>e.currentTarget.style.background='var(--surface)'} onMouseLeave={e=>e.currentTarget.style.background='transparent'}>
-                  <div><div style={{fontWeight:600,fontSize:14}}>{c.name}</div><div style={{fontSize:12,color:'var(--text-muted)'}}>{c.phone}</div></div>
-                  <div style={{textAlign:'right'}}><div style={{color:'var(--accent)',fontWeight:700,fontSize:13}}>⭐ {c.loyaltyPoints} poin</div><div style={{fontSize:11,color:'var(--text-dim)'}}>{c.totalVisits} kunjungan</div></div>
+        </div>
+
+        <div className="modal-footer">
+          <button type="button" className="btn btn-secondary btn-pill" onClick={onClose} disabled={processing}>
+            Kembali ke Keranjang
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-pill"
+            style={{ minWidth: 230, height: 46, fontSize: 14 }}
+            disabled={processing}
+            onClick={handleConfirm}
+          >
+            {processing ? 'Memproses...' : `Selesaikan Pembayaran · ${formatCurrency(total)}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PaymentSuccessReceiptModal({ receipt, settings, onClose }) {
+  const [view, setView] = useState('struk');
+  const s = settings || {};
+  const customerDisplay = receipt.customerName || receipt.guestName || 'Tamu Umum';
+  const showTable = !!(s.enableTableNumber && receipt.orderType === 'Dine-in' && receipt.tableTag);
+  const serviceTag = showTable ? receipt.tableTag : receipt.orderType;
+  const clockLabel = formatClockWib(receipt.createdAt);
+  const { barItems, kitchenItems } = splitOrderByStation(receipt);
+  const cupStickers = expandCupStickers(receipt);
+  const breakdown = resolveReceiptBreakdown(receipt);
+
+  const tabs = [
+    { id: 'struk', label: 'Struk' },
+    ...(barItems.length > 0 ? [{ id: 'sticker', label: 'Stiker Cup' }] : []),
+    ...(kitchenItems.length > 0 ? [{ id: 'kitchen', label: 'Tiket Dapur' }] : []),
+  ];
+
+  function handlePrint() {
+    const printableOrder = {
+      ...receipt,
+      businessName: s.businessName || 'Welasih Coffee',
+      receiptFooter: s.receiptFooter || 'Terima kasih sudah mampir ke Welasih Coffee. Sampai jumpa lagi!',
+      customerName: customerDisplay,
+      orderType: serviceTag,
+      clockLabel,
+      subtotal: breakdown.subtotal,
+      discount: breakdown.totalDiscount,
+      promoDiscount: breakdown.promoDiscount,
+      discountAmount: breakdown.promoDiscount,
+      discountName: breakdown.discountName,
+      pointsDiscount: breakdown.pointsDiscount,
+      packagingFee: breakdown.packagingFee,
+      packagingQty: breakdown.packagingQty,
+      tax: breakdown.tax,
+      total: breakdown.finalTotal,
+      cashReceived: breakdown.cashReceived,
+      changeDue: breakdown.changeDue,
+    };
+    if (view === 'sticker') {
+      printBarStickers(printableOrder);
+      return;
+    }
+    if (view === 'kitchen') {
+      printKitchenTicket(printableOrder);
+      return;
+    }
+    printCustomerReceipt(printableOrder);
+  }
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className={`modal modal-md ${craft.modalAnimated}`} onClick={e => e.stopPropagation()} style={{ maxWidth: 440 }}>
+        <div className="modal-header">
+          <div className="seg-tabs">
+            {tabs.map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                className={`seg-tab${view === tab.id ? ' active' : ''}`}
+                onClick={() => setView(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="Tutup">
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="modal-body">
+          <div className={craft.paidBanner}>
+            <span className={craft.paidBannerLeft}>
+              <Check size={16} strokeWidth={2.8} />
+              <span>Pembayaran selesai · {receipt.id}</span>
+            </span>
+            {breakdown.changeDue > 0 ? (
+              <span className="tabular">Kembali {formatCurrency(breakdown.changeDue)}</span>
+            ) : (
+              <span>{receipt.paymentMethod}</span>
+            )}
+          </div>
+
+          {view === 'struk' && (
+            <div className={craft.receiptPaper}>
+              <div style={{ textAlign: 'center', fontWeight: 800, fontSize: 14 }}>
+                {s.businessName || 'Welasih Coffee'}
+              </div>
+              <div style={{ textAlign: 'center', fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 8 }}>
+                {receipt.id} · {customerDisplay} · {serviceTag} · {clockLabel}
+              </div>
+              <div className="sticker-line" />
+              {receipt.items.map((it, idx) => (
+                <div key={idx} style={{ marginBottom: 5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, gap: 8 }}>
+                    <span>{it.qty}x {it.name}{it.variant ? ` (${it.variant})` : ''}</span>
+                    <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{formatNumber(it.subtotal)}</span>
+                  </div>
+                  {(it.mods?.length > 0 || (it.fulfillmentType && it.fulfillmentType !== receipt.orderType)) && (
+                    <div style={{ fontSize: 10.5, color: 'var(--accent)' }}>
+                      + {[
+                        ...(it.mods || []),
+                        it.fulfillmentType && it.fulfillmentType !== receipt.orderType ? it.fulfillmentType : null,
+                      ].filter(Boolean).join(', ')}
+                    </div>
+                  )}
+                  {it.note && (
+                    <div style={{ fontSize: 10.5, fontWeight: 700 }}>Catatan: {it.note}</div>
+                  )}
+                </div>
+              ))}
+              <div className="sticker-line" />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, gap: 8 }}>
+                <span>Subtotal</span>
+                <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{formatNumber(breakdown.subtotal)}</span>
+              </div>
+              {breakdown.promoDiscount > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--success)', gap: 8 }}>
+                  <span>{breakdown.discountName ? `Diskon (${breakdown.discountName})` : 'Diskon Promo'}</span>
+                  <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>-{formatNumber(breakdown.promoDiscount)}</span>
+                </div>
+              )}
+              {breakdown.pointsDiscount > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--success)', gap: 8 }}>
+                  <span>Potongan Poin</span>
+                  <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>-{formatNumber(breakdown.pointsDiscount)}</span>
+                </div>
+              )}
+              {breakdown.packagingFee > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, gap: 8 }}>
+                  <span>{breakdown.packagingQty > 0 ? `Biaya Kemasan (${breakdown.packagingQty}x)` : 'Biaya Kemasan'}</span>
+                  <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{formatNumber(breakdown.packagingFee)}</span>
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, fontSize: 13.5, marginTop: 3, gap: 8 }}>
+                <span>TOTAL</span>
+                <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{formatCurrency(breakdown.finalTotal)}</span>
+              </div>
+              <div className="sticker-line" />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, gap: 8 }}>
+                <span>Pembayaran</span>
+                <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{receipt.paymentMethod}{receipt.edcBank ? ` - ${receipt.edcBank}` : ''}</span>
+              </div>
+              {breakdown.isCashInvolved && (
+                <>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, gap: 8 }}>
+                    <span>Tunai Diterima</span>
+                    <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{formatCurrency(breakdown.cashReceived)}</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, gap: 8 }}>
+                    <span>Kembalian</span>
+                    <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{formatCurrency(breakdown.changeDue)}</span>
+                  </div>
+                </>
+              )}
+              {s.receiptFooter && (
+                <>
+                  <div className="sticker-line" />
+                  <div style={{ textAlign: 'center', fontSize: 11, color: 'var(--text-muted)' }}>{s.receiptFooter}</div>
+                </>
+              )}
+            </div>
+          )}
+
+          {view === 'sticker' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+              {cupStickers.map((st, idx) => (
+                <div key={idx} className="sticker">
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="sticker-brand">welasih</span>
+                    <strong>{String(st.serviceType || serviceTag).toUpperCase()}</strong>
+                  </div>
+                  <div className="sticker-line" />
+                  <div style={{ fontWeight: 800, fontSize: 13.5 }}>
+                    1x {st.name}{st.variant ? ` (${st.variant})` : ''}
+                  </div>
+                  <div className="sticker-mods">
+                    {st.mods?.length ? st.mods.join(' · ') : (st.cupSize === 'big' ? 'Big Size' : 'Regular')}
+                  </div>
+                  {st.note && (
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: '#181C25', marginTop: 3 }}>* {st.note}</div>
+                  )}
+                  <div className="sticker-line" />
+                  <div className="sticker-row">
+                    <span><strong>{customerDisplay}</strong> ({st.cupIndex}/{st.cupTotal})</span>
+                    <span>{clockLabel}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {view === 'kitchen' && (
+            <div className={craft.receiptPaper}>
+              <div style={{ textAlign: 'center', fontWeight: 800, fontSize: 13, marginBottom: 4 }}>
+                TIKET DAPUR / KITCHEN
+              </div>
+              <div style={{ textAlign: 'center', fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 8 }}>
+                {receipt.id} · {customerDisplay} · {clockLabel}
+              </div>
+              <div className="sticker-line" />
+              {kitchenItems.map((it, idx) => (
+                <div key={idx} style={{ marginBottom: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, fontSize: 12.5 }}>
+                    <span>{it.qty}x {it.name}</span>
+                    <span>{String(it.fulfillmentType || receipt.orderType).toUpperCase()}</span>
+                  </div>
+                  {it.note && (
+                    <div style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>Catatan: {it.note}</div>
+                  )}
                 </div>
               ))}
             </div>
           )}
         </div>
 
-        <div style={{marginBottom:12,display:'flex',gap:10}}>
-          <div className="search-wrap" style={{flex:1}}>
-            <Search size={16} className="search-icon"/>
-            <input className="form-control" style={{paddingLeft:40}} placeholder="Cari produk..." value={search} onChange={e=>setSearch(e.target.value)}/>
+        <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+          <button type="button" className="btn btn-secondary btn-pill btn-sm" onClick={handlePrint}>
+            <Printer size={13} />
+            <span>
+              {view === 'sticker' ? 'Cetak Stiker' : view === 'kitchen' ? 'Cetak Tiket Dapur' : 'Cetak Struk'}
+            </span>
+          </button>
+          <button type="button" className="btn btn-primary btn-pill" onClick={onClose}>
+            Transaksi Baru
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function KasirPage() {
+  const [user, setUser] = useState(null);
+  const [products, setProducts] = useState([]);
+  const [rawMaterials, setRawMaterials] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [discounts, setDiscounts] = useState([]);
+  const [settings, setSettings] = useState({});
+  const [activeShift, setActiveShift] = useState(null);
+  const [openBills, setOpenBills] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('');
+
+  const [orderType, setOrderType] = useState('Dine-in');
+  const [tableTag, setTableTag] = useState('');
+  const [customerId, setCustomerId] = useState(null);
+  const [guestName, setGuestName] = useState('');
+  const [cart, setCart] = useState([]);
+  const [redeemPoints, setRedeemPoints] = useState(false);
+  const [appliedDiscount, setAppliedDiscount] = useState(null);
+
+  const [configModal, setConfigModal] = useState(null);
+  const [customerModal, setCustomerModal] = useState(false);
+  const [promoModal, setPromoModal] = useState(false);
+  const [saveBillModal, setSaveBillModal] = useState(false);
+  const [billLabelInput, setBillLabelInput] = useState('');
+  const [billNoteInput, setBillNoteInput] = useState('');
+  const [openBillListModal, setOpenBillListModal] = useState(false);
+  const [openBillSearch, setOpenBillSearch] = useState('');
+  const [payModal, setPayModal] = useState(false);
+  const [payProcessing, setPayProcessing] = useState(false);
+  const [completedReceipt, setCompletedReceipt] = useState(null);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
+
+  const searchRef = useRef(null);
+
+  const loadAll = useCallback(async () => {
+    const [ps, rms, cs, ds, st, shifts] = await Promise.all([
+      api.getProducts(),
+      api.getRawMaterials(),
+      api.getCustomers(),
+      api.getDiscounts(),
+      api.getSettings(),
+      api.getShifts(),
+    ]);
+    setProducts(ps);
+    setRawMaterials(rms);
+    setCustomers(cs);
+    setDiscounts(ds);
+    setSettings({ takeawayPackagingFee: 2000, ...(st || {}) });
+    setActiveShift((shifts || []).find(s => s.status === 'active') || null);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    setUser(getUser());
+    loadAll();
+  }, [loadAll]);
+
+  useEffect(() => {
+    setOpenBills(JSON.parse(localStorage.getItem('welasih_held_orders') || '[]'));
+  }, []);
+
+  const categories = useMemo(() => {
+    const existing = [...new Set(products.map(p => p.category))];
+    return CATEGORY_ORDER.filter(c => existing.includes(c)).concat(existing.filter(c => !CATEGORY_ORDER.includes(c)));
+  }, [products]);
+
+  const categoryCounts = useMemo(() => {
+    const map = {};
+    products.forEach(p => {
+      map[p.category] = (map[p.category] || 0) + 1;
+    });
+    return map;
+  }, [products]);
+
+  const maxCraftable = useCallback(
+    (product, variantName, currentCart, cust = {}) =>
+      getMaxCraftableQty(product, variantName, rawMaterials, currentCart || cart, products, cust),
+    [rawMaterials, cart, products]
+  );
+
+  const filtered = useMemo(() => {
+    return products.filter(p => {
+      if (category && p.category !== category) return false;
+      if (search && !p.name.toLowerCase().includes(search.toLowerCase())) return false;
+      return true;
+    });
+  }, [products, category, search]);
+
+  function cartTotals() {
+    const customer = customers.find(c => c.id === customerId);
+    const subtotal = cart.reduce((s, i) => s + i.subtotal, 0);
+    const totalHpp = cart.reduce((s, i) => s + i.hpp * i.qty, 0);
+    const itemDiscount = computeOrderDiscount(cart, appliedDiscount, customer);
+
+    const maxRedeemableRp = Math.max(0, subtotal - itemDiscount);
+    const ptVal = settings.pointsValue || POINTS_VALUE;
+    let pointsDiscount = 0;
+    let pointsUsed = 0;
+    if (customer && redeemPoints && customer.loyaltyPoints > 0 && ptVal > 0) {
+      pointsUsed = Math.min(customer.loyaltyPoints, Math.floor(maxRedeemableRp / ptVal));
+      pointsDiscount = pointsUsed * ptVal;
+    }
+
+    const packaging = calculateTakeawayFee(
+      cart,
+      orderType,
+      settings?.takeawayPackagingFee ?? 2000
+    );
+    const total = Math.max(0, subtotal - itemDiscount - pointsDiscount + packaging.total);
+    return {
+      subtotal,
+      markup: 0,
+      itemDiscount,
+      pointsDiscount,
+      pointsUsed,
+      packagingFee: packaging.total,
+      packagingQty: packaging.totalQty,
+      packagingUnitFee: packaging.unitFee,
+      takeawayBarQty: packaging.barQty,
+      takeawayKitchenQty: packaging.kitchenQty,
+      total,
+      totalHpp,
+      customer,
+    };
+  }
+
+  function handleChangeOrderType(nextMode) {
+    setOrderType(nextMode);
+    setCart(prev => {
+      const merged = new Map();
+      prev.forEach(item => {
+        const baseKey = item.key.replace(/::(Dine-in|Takeaway)$/, '');
+        const nextKey = `${baseKey}::${nextMode}`;
+        if (merged.has(nextKey)) {
+          const ex = merged.get(nextKey);
+          const nq = ex.qty + item.qty;
+          merged.set(nextKey, { ...ex, qty: nq, subtotal: nq * ex.price });
+        } else {
+          merged.set(nextKey, { ...item, key: nextKey, fulfillmentType: nextMode });
+        }
+      });
+      return Array.from(merged.values());
+    });
+  }
+
+  function toggleItemFulfillment(key) {
+    setCart(prev => {
+      const target = prev.find(i => i.key === key);
+      if (!target) return prev;
+      const currentMode = target.fulfillmentType || orderType;
+      const nextMode = currentMode === 'Takeaway' ? 'Dine-in' : 'Takeaway';
+      const baseKey = target.key.replace(/::(Dine-in|Takeaway)$/, '');
+      const nextKey = `${baseKey}::${nextMode}`;
+      const duplicate = prev.find(i => i.key === nextKey && i.key !== key);
+      if (duplicate) {
+        const mergedQty = duplicate.qty + target.qty;
+        return prev
+          .filter(i => i.key !== key)
+          .map(i => (i.key === nextKey ? { ...i, qty: mergedQty, subtotal: mergedQty * i.price } : i));
+      }
+      return prev.map(i => (i.key === key ? { ...i, key: nextKey, fulfillmentType: nextMode } : i));
+    });
+  }
+
+  function upsertCartItem(
+    product,
+    {
+      editKey,
+      initialFulfillment = null,
+      variantName,
+      qty = 1,
+      unitPrice,
+      cupSize = 'regular',
+      note = '',
+      customizations = {},
+      addons = {},
+    }
+  ) {
+    const variant = variantName && product.variants ? product.variants.find(v => v.name === variantName) : null;
+    const price = unitPrice || (variant ? variant.price : product.price);
+    const itemFulfillment = initialFulfillment || orderType;
+    const newKey = `${product.id}::${variantName || ''}::${cupSize}::${JSON.stringify(customizations)}::${note}::${itemFulfillment}`;
+
+    const baseCart = editKey ? cart.filter(i => i.key !== editKey) : cart;
+    const existing = baseCart.find(i => i.key === newKey);
+    const others = baseCart.filter(i => i.key !== newKey);
+    const maxTotal = maxCraftable(product, variantName, others, customizations);
+    const nextQty = (existing ? existing.qty : 0) + qty;
+
+    if (nextQty > maxTotal) {
+      toast(`Stok bahan baku mencukupi maks ${maxTotal} porsi`, 'warning');
+      return;
+    }
+
+    const hpp = computeHpp(product, variantName, rawMaterials, customizations);
+    const isDrink = isDrinkCategory(product.category);
+    const mods = [
+      addons.sugar && addons.sugar !== 'Normal 100%' ? addons.sugar : null,
+      addons.ice && addons.ice !== 'Normal Ice' ? addons.ice : null,
+      addons.milk && addons.milk !== 'Regular' ? addons.milk : null,
+      addons.extraShot ? 'Extra Espresso Shot' : null,
+      isDrink ? (cupSize === 'big' ? 'Big Size' : 'Regular') : null,
+    ].filter(Boolean);
+
+    if (existing) {
+      setCart(baseCart.map(i => (i.key === newKey ? { ...i, qty: nextQty, subtotal: nextQty * price } : i)));
+    } else {
+      setCart([
+        ...baseCart,
+        {
+          key: newKey,
+          productId: product.id,
+          name: product.name,
+          category: product.category,
+          variant: variantName,
+          cupSize: isDrink ? cupSize : 'regular',
+          fulfillmentType: itemFulfillment,
+          price,
+          qty,
+          subtotal: price * qty,
+          hpp: hpp || 0,
+          customizations,
+          mods,
+          note,
+        },
+      ]);
+    }
+    toast(editKey ? `${product.name} diperbarui` : `${qty}x ${product.name} ditambahkan`, 'success');
+  }
+
+  function updateQty(key, delta) {
+    const item = cart.find(i => i.key === key);
+    if (!item) return;
+    const product = products.find(p => p.id === item.productId);
+    if (!product) return;
+    if (delta > 0) {
+      const others = cart.filter(i => i.key !== key);
+      const max = maxCraftable(product, item.variant, others, item.customizations);
+      if (item.qty + 1 > max) {
+        toast(`Batas stok bahan baku maks ${max} porsi`, 'warning');
+        return;
+      }
+    }
+    setCart(prev => prev.map(i => {
+      if (i.key !== key) return i;
+      const nq = i.qty + delta;
+      return nq <= 0 ? null : { ...i, qty: nq, subtotal: nq * i.price };
+    }).filter(Boolean));
+  }
+
+  function promptSaveOpenBill() {
+    if (!cart.length) return;
+    const member = customers.find(c => c.id === customerId);
+    setBillLabelInput(member?.name || guestName || '');
+    setBillNoteInput('');
+    setSaveBillModal(true);
+  }
+
+  function confirmSaveOpenBill(e) {
+    e.preventDefault();
+    const customerLabel = billLabelInput.trim();
+    if (!customerLabel) {
+      toast('Masukkan Nama Pelanggan untuk identifikasi Open Bill', 'warning');
+      return;
+    }
+    const bill = {
+      id: `BILL-${Date.now()}`,
+      customerLabel,
+      note: billNoteInput.trim(),
+      cart,
+      orderType,
+      tableTag: settings.enableTableNumber && orderType === 'Dine-in' ? tableTag : null,
+      customerId,
+      guestName: customerId ? '' : customerLabel,
+      totalPreview: cart.reduce((s, i) => s + i.subtotal, 0),
+      createdAt: new Date().toISOString(),
+    };
+    const next = [bill, ...openBills];
+    setOpenBills(next);
+    localStorage.setItem('welasih_held_orders', JSON.stringify(next));
+    setCart([]);
+    setCustomerId(null);
+    setGuestName('');
+    setAppliedDiscount(null);
+    setRedeemPoints(false);
+    setSaveBillModal(false);
+    setMobileCartOpen(false);
+    toast(`Open Bill atas nama "${customerLabel}" disimpan`, 'success');
+  }
+
+  function resumeOpenBill(bill) {
+    const rem = openBills.filter(b => b.id !== bill.id);
+    setOpenBills(rem);
+    localStorage.setItem('welasih_held_orders', JSON.stringify(rem));
+    const billOrderType = bill.orderType || 'Dine-in';
+    const restoredCart = (bill.cart || []).map(item => ({
+      ...item,
+      fulfillmentType: item.fulfillmentType || billOrderType,
+    }));
+    setCart(restoredCart);
+    setOrderType(billOrderType);
+    if (bill.tableTag) setTableTag(bill.tableTag);
+    setCustomerId(bill.customerId || null);
+    setGuestName(bill.guestName || (!bill.customerId ? bill.customerLabel : '') || '');
+    setOpenBillListModal(false);
+    toast(`Open Bill "${bill.customerLabel}" dilanjutkan`, 'success');
+  }
+
+  async function executeOrderPayment(payData) {
+    const t = cartTotals();
+    setPayProcessing(true);
+    try {
+      const itemsPayload = cart.map(({ key, ...i }) => ({
+        ...i,
+        fulfillmentType: i.fulfillmentType || orderType,
+      }));
+      const created = await api.createOrder({
+        items: itemsPayload,
+        paymentMethod: payData.paymentMethod,
+        cashAmount: payData.cashAmount,
+        qrisAmount: payData.qrisAmount,
+        edcBank: payData.edcBank,
+        edcApproval: payData.edcApproval,
+        orderType,
+        tableTag: settings.enableTableNumber && orderType === 'Dine-in' ? tableTag : null,
+        guestName: t.customer ? null : (guestName || null),
+        customerId,
+        customerName: t.customer?.name || null,
+        pointsRedeemed: t.pointsUsed,
+        discountId: appliedDiscount ? appliedDiscount.id : null,
+        discount: t.itemDiscount,
+        cashierId: user?.id,
+        cashierName: user?.name,
+        cashierRole: user?.role || 'cashier',
+      });
+      const resolvedPromo = Number(created.promoDiscount) > 0
+        ? Number(created.promoDiscount)
+        : t.itemDiscount;
+      const resolvedPoints = Number(created.pointsDiscount) > 0
+        ? Number(created.pointsDiscount)
+        : t.pointsDiscount;
+      const resolvedTotalDiscount = Number(created.discount) > 0
+        ? Number(created.discount)
+        : resolvedPromo + resolvedPoints;
+      setCompletedReceipt({
+        ...created,
+        subtotal: Number(created.subtotal) > 0 ? Number(created.subtotal) : t.subtotal,
+        promoDiscount: resolvedPromo,
+        discountAmount: resolvedPromo,
+        discountName: created.discountName || appliedDiscount?.name || null,
+        pointsDiscount: resolvedPoints,
+        pointsRedeemed: created.pointsRedeemed ?? t.pointsUsed,
+        discount: resolvedTotalDiscount,
+        packagingFee: created.packagingFee ?? t.packagingFee,
+        packagingQty: created.packagingQty ?? t.packagingQty,
+        packagingFeePerUnit: created.packagingFeePerUnit ?? t.packagingUnitFee,
+        takeawayBarQty: created.takeawayBarQty ?? t.takeawayBarQty,
+        takeawayKitchenQty: created.takeawayKitchenQty ?? t.takeawayKitchenQty,
+        total: created.total != null ? created.total : t.total,
+        changeDue: payData.changeDue || 0,
+        cashReceived: payData.cashReceived,
+        guestName,
+      });
+      setPayModal(false);
+      setMobileCartOpen(false);
+      setCart([]);
+      setCustomerId(null);
+      setGuestName('');
+      setAppliedDiscount(null);
+      setRedeemPoints(false);
+      loadAll();
+    } catch (err) {
+      toast(err.message || 'Gagal menyelesaikan pesanan', 'error');
+    }
+    setPayProcessing(false);
+  }
+
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 320 }}>
+        <div className="spin" style={{ width: 28, height: 28, border: '3px solid var(--border)', borderTopColor: 'var(--accent)', borderRadius: '50%' }} />
+      </div>
+    );
+  }
+
+  if (!activeShift) {
+    return (
+      <div style={{ padding: 36, display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%' }}>
+        <div className="card" style={{ maxWidth: 420, width: '100%', textAlign: 'center' }}>
+          <div style={{ fontSize: 19, fontWeight: 800, marginBottom: 6 }}>Buka Laci Shift Kasir</div>
+          <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 20 }}>
+            Pilih modal uang tunai awal di laci kasir sebelum memulai transaksi hari ini.
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+            {[200000, 300000, 500000].map(nom => (
+              <button
+                key={nom}
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ height: 42 }}
+                onClick={async () => {
+                  await api.openShift({ cashierId: user?.id, cashierName: user?.name, openingCash: nom, notes: 'Shift Kasir' });
+                  loadAll();
+                  toast('Shift kasir berhasil dibuka', 'success');
+                }}
+              >
+                Rp {formatNumber(nom)}
+              </button>
+            ))}
           </div>
         </div>
-        <div className="filter-tabs" style={{marginBottom:12,flexWrap:'wrap'}}>
-          {categories.map(c=><button key={c} className={`filter-tab${cat===c?' active':''}`} onClick={()=>setCat(c)}>{c}</button>)}
+      </div>
+    );
+  }
+
+  const t = cartTotals();
+  const totalItems = cart.reduce((s, i) => s + i.qty, 0);
+  const prodById = Object.fromEntries(products.map(p => [p.id, p]));
+  const activeCustomerLabel = t.customer ? t.customer.name : guestName;
+
+  const filteredOpenBills = openBills.filter(b => {
+    const q = openBillSearch.trim().toLowerCase();
+    if (!q) return true;
+    return `${b.customerLabel || ''} ${b.tableTag || ''} ${b.note || ''}`.toLowerCase().includes(q);
+  });
+
+  return (
+    <div className="pos-master-shell">
+      <div className="pos-catalog-pane">
+        <div className="enozom-search-row">
+          <div className="enozom-search-box">
+            <Search size={17} style={{ position: 'absolute', left: 16, top: 13.5, color: 'var(--text-dim)' }} />
+            <input
+              ref={searchRef}
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="Cari kopi, matcha, makanan berat, atau snack..."
+            />
+          </div>
+          <button
+            type="button"
+            className={`pill-chip${openBills.length > 0 ? ' live-orange' : ''}`}
+            style={{ height: 44 }}
+            onClick={() => setOpenBillListModal(true)}
+          >
+            <Receipt size={15} />
+            <span>Open Bill ({openBills.length})</span>
+          </button>
         </div>
 
-        {!isMember&&discounts.some(d=>d.memberOnly&&d.isActive)&&(
-          <div style={{marginBottom:12,padding:'8px 14px',background:'rgba(201,136,46,0.08)',border:'1px solid rgba(201,136,46,0.2)',borderRadius:8,fontSize:12,color:'var(--accent)'}}>🏷️ Ada diskon khusus member! Pilih pelanggan di atas.</div>
-        )}
+        <div className="enozom-cat-strip">
+          <button type="button" className={`enozom-cat-pill${!category ? ' active' : ''}`} onClick={() => setCategory('')}>
+            <span className="enozom-cat-icon"><Sparkles size={13} /></span>
+            <span>Semua Menu ({products.length})</span>
+          </button>
+          {categories.map(cat => (
+            <button key={cat} type="button" className={`enozom-cat-pill${category === cat ? ' active' : ''}`} onClick={() => setCategory(cat)}>
+              <span className="enozom-cat-icon"><CategoryIcon cat={cat} /></span>
+              <span>{cat} ({categoryCounts[cat] || 0})</span>
+            </button>
+          ))}
+        </div>
 
-        <div className="product-grid">
-          {filtered.map(p=>{
-            const disc = calcBestDiscount(p, discounts, isMember);
-            const hasVariants = p.variants&&p.variants.length>0;
-            const hasMods = p.modifiers&&p.modifiers.length>0;
-            const checkRecipe = hasVariants?(p.variants[0]?.recipe||[]):p.recipe;
-            const isAvailable = canMakeProduct(p, checkRecipe);
-            const displayPrice = hasVariants ? `${formatCurrency(Math.min(...p.variants.map(v=>v.price)))}+` : formatCurrency(p.price-disc.amount);
+        <div className="visual-menu-grid">
+          {filtered.map((p, idx) => {
+            const maxNoVar = p.variants ? null : maxCraftable(p, null, cart);
+            const oos = p.variants
+              ? p.variants.every(v => maxCraftable(p, v.name, cart) < 1)
+              : maxNoVar < 1;
+            const portionMax = p.variants
+              ? Math.max(...p.variants.map(v => maxCraftable(p, v.name, cart)))
+              : maxNoVar;
+            const cartQty = cart.filter(i => i.productId === p.id).reduce((s, i) => s + i.qty, 0);
+            const minPrice = p.variants ? Math.min(...p.variants.map(v => v.price)) : p.price;
+            const hasVariants = p.variants && p.variants.length > 0;
+
             return (
-              <div key={p.id} className={`product-card${!isAvailable?' out-of-stock':''}${disc.amount>0?' has-discount':''}`} onClick={()=>isAvailable&&handleProductClick(p)} title={!isAvailable?'Bahan baku tidak mencukupi':undefined}>
-                {disc.amount>0&&<div className="discount-tag" title={disc.memberOnly?'Diskon Member':undefined}>{disc.memberOnly?'👑':''} -{disc.label}</div>}
-                {hasVariants&&<div style={{position:'absolute',top:8,left:8,fontSize:10,fontWeight:700,background:'rgba(160,82,45,0.2)',color:'var(--primary)',padding:'2px 6px',borderRadius:10}}>Hot/Ice</div>}
-                {hasMods&&<div style={{position:'absolute',top:hasVariants?28:8,left:8,fontSize:10,fontWeight:700,background:'rgba(201,136,46,0.2)',color:'var(--accent)',padding:'2px 6px',borderRadius:10}}>✨ Custom</div>}
-                <span className="product-emoji">{CATEGORY_EMOJI[p.category]||'📦'}</span>
-                <div className="product-name">{p.name}</div>
-                {disc.amount>0&&!hasVariants ? <><div className="product-price">{formatCurrency(p.price-disc.amount)}</div><div className="product-price-original">{formatCurrency(p.price)}</div></>
-                  : <div className="product-price">{displayPrice}</div>}
-                <div className="product-stock" style={{display:'flex',alignItems:'center',justifyContent:'center',gap:4}}>
-                  {!isAvailable ? <><FlaskConical size={12} style={{color:'var(--danger)'}}/><span style={{color:'var(--danger)'}}>Bahan habis</span></> : <span style={{color:'var(--success)',fontSize:11}}>✓ Tersedia</span>}
+              <div
+                key={p.id}
+                style={{ animationDelay: `${Math.min(idx, 11) * 24}ms` }}
+                className={`${craft.menuCard}${oos ? ` ${craft.menuCardOos}` : ''}${cartQty > 0 ? ` ${craft.menuCardActive}` : ''}`}
+                onClick={() => !oos && setConfigModal({ product: p, initialItem: null })}
+              >
+                <div className={craft.menuPhotoFrame}>
+                  <img
+                    src={getProductPhoto(p)}
+                    alt={p.name}
+                    loading="lazy"
+                    className={craft.menuPhotoImg}
+                    onError={e => {
+                      e.currentTarget.onerror = null;
+                      e.currentTarget.src = getProductRemoteFallback(p);
+                    }}
+                  />
+                  {cartQty > 0 && <span className={craft.cartStamp}>{cartQty}</span>}
+                  {oos ? <div className={craft.oosOverlay}>Stok Habis</div> : null}
+                </div>
+
+                <div className={craft.menuTitle}>{p.name}</div>
+                <div className={craft.menuMetaRow}>
+                  {hasVariants ? <span>Ice / Hot</span> : null}
+                  <span className={craft.menuMetaRight}>{p.category}</span>
+                </div>
+
+                <div className={craft.menuFoot}>
+                  <span className={craft.menuPrice}>{formatCurrency(minPrice)}</span>
+                  {!oos && portionMax < 999 && (
+                    <span className={`${craft.menuStock}${portionMax <= 10 ? ` ${craft.menuStockLow}` : ''}`}>
+                      {portionMax} porsi
+                    </span>
+                  )}
                 </div>
               </div>
             );
@@ -633,178 +1826,423 @@ export default function KasirPage() {
         </div>
       </div>
 
-      {/* RIGHT: Cart */}
-      {CartPanel}
-
-      {/* Mobile cart toggle */}
-      <button className="cart-toggle-btn" onClick={()=>setShowMobileCart(v=>!v)} id="mobile-cart-btn">
-        <ShoppingCart size={18}/> Keranjang {cart.length>0&&<span style={{background:'rgba(255,255,255,0.25)',borderRadius:10,padding:'1px 7px',fontSize:13,fontWeight:800}}>{cart.length}</span>}
-      </button>
-
-      {/* Mobile Cart Overlay */}
-      {showMobileCart&&(<div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:399,backdropFilter:'blur(3px)'}} onClick={()=>setShowMobileCart(false)}/>)}
-      {showMobileCart&&(
-        <div style={{position:'fixed',inset:0,zIndex:400,background:'var(--card-bg)',display:'flex',flexDirection:'column',animation:'slideUp 0.3s ease'}}>
-          <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'16px 20px',borderBottom:'1px solid var(--border)'}}>
-            <div style={{fontWeight:700,fontSize:16}}><ShoppingCart size={18} style={{verticalAlign:'middle',marginRight:8}}/>Keranjang <span style={{color:'var(--primary)'}}>({cart.length})</span></div>
-            <button onClick={()=>setShowMobileCart(false)} style={{background:'none',border:'none',color:'var(--text-muted)',cursor:'pointer'}}><X size={22}/></button>
+      <aside className={`tave-order-panel${mobileCartOpen ? ' mobile-open' : ''}`}>
+        <div className="tave-order-head">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 16, fontWeight: 800 }}>Pesanan Aktif</span>
+              {totalItems > 0 && <span className="badge badge-accent">{totalItems} item</span>}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              {cart.length > 0 && (
+                <button
+                  type="button"
+                  className={craft.clearCartBtn}
+                  onClick={() => {
+                    setCart([]);
+                    setAppliedDiscount(null);
+                    setRedeemPoints(false);
+                  }}
+                >
+                  <Trash2 size={12} />
+                  <span>Kosongkan</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="modal-close mobile-sheet-close"
+                onClick={() => setMobileCartOpen(false)}
+                aria-label="Tutup keranjang"
+              >
+                <X size={15} />
+              </button>
+            </div>
           </div>
-          <div style={{flex:1,overflow:'hidden',display:'flex',flexDirection:'column'}}>
-            <div style={{flex:1,overflowY:'auto',padding:8}}>
-              {cart.length===0 ? <div className="cart-empty"><div className="cart-empty-icon">🛒</div><div>Keranjang kosong</div></div>
-                : cart.map(item=>(
-                  <div key={item.cartKey} className="cart-item">
-                    <div style={{width:32,height:32,borderRadius:8,background:'var(--surface)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,fontSize:16}}>{CATEGORY_EMOJI[item.category]||'📦'}</div>
-                    <div style={{flex:1,minWidth:0}}>
-                      <div className="cart-item-name">{item.name}</div>
-                      <div className="cart-item-price">{formatCurrency(item.effectivePrice)}</div>
-                      {item.note && <div style={{fontSize:11,fontStyle:'italic',color:'var(--text-muted)',marginTop:2}}>📝 {item.note}</div>}
-                    </div>
-                    <div className="qty-control"><button className="qty-btn" onClick={()=>updateQty(item.cartKey,-1)}><Minus size={12}/></button><span className="qty-value">{item.qty}</span><button className="qty-btn" onClick={()=>updateQty(item.cartKey,1)}><Plus size={12}/></button></div>
-                    <div className="cart-item-total">{formatCurrency(item.subtotal)}</div>
-                    <button className="cart-remove" onClick={()=>removeItem(item.cartKey)}><Trash2 size={14}/></button>
+
+          <div className="tave-mode-pills" style={{ gridTemplateColumns: '1fr 1fr' }}>
+            {ORDER_MODES.map(m => (
+              <button
+                key={m.id}
+                type="button"
+                className={`tave-mode-btn${orderType === m.id ? ' active' : ''}`}
+                onClick={() => handleChangeOrderType(m.id)}
+              >
+                {m.id}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ marginTop: 10 }}>
+            <CartCustomerControls
+              orderType={orderType}
+              enableTableNumber={!!settings.enableTableNumber}
+              tableNumber={tableTag}
+              guestLabel={guestName}
+              onChangeTableOrGuest={val => {
+                if (settings.enableTableNumber && orderType === 'Dine-in') setTableTag(val);
+                else setGuestName(val);
+              }}
+              selectedCustomer={t.customer || null}
+              onOpenCustomerPicker={() => setCustomerModal(true)}
+            />
+          </div>
+        </div>
+
+        <div className="tave-cart-list">
+          {!cart.length ? (
+            <div className="empty-state" style={{ padding: '64px 16px' }}>
+              <ShoppingBag size={34} />
+              <p style={{ fontWeight: 700, color: 'var(--text-muted)' }}>Keranjang pesanan kosong</p>
+              <p style={{ fontSize: 12, marginTop: 4 }}>Klik menu di sebelah kiri untuk memilih varian & catatan</p>
+            </div>
+          ) : cart.map(item => {
+            const prod = prodById[item.productId];
+            const itemMode = item.fulfillmentType || orderType;
+            const isTakeawayItem = itemMode === 'Takeaway';
+            return (
+              <div key={item.key} className={`tave-cart-row ${craft.cartRow}`}>
+                <img
+                  className="tave-cart-thumb"
+                  src={getProductPhoto(prod)}
+                  alt={item.name}
+                  onError={e => {
+                    e.currentTarget.onerror = null;
+                    e.currentTarget.src = getProductRemoteFallback(prod);
+                  }}
+                />
+                <div className="tave-cart-info">
+                  <div className="tave-cart-title">
+                    {item.name}{item.variant ? ` (${item.variant})` : ''}
                   </div>
-                ))}
+                  <div className="tave-cart-mods" style={{ flexWrap: 'wrap', gap: 5 }}>
+                    <span>{item.mods?.length ? item.mods.join(' · ') : 'Standar'}</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleItemFulfillment(item.key)}
+                      className={`badge ${isTakeawayItem ? 'badge-accent' : 'badge-muted'}`}
+                      style={{ border: 'none', cursor: 'pointer', padding: '2px 7px', fontSize: 10 }}
+                      title="Klik untuk ganti Dine-in atau Takeaway pada item ini"
+                    >
+                      {itemMode}
+                    </button>
+                    {prod && (
+                      <button
+                        type="button"
+                        className={craft.inlineEditBtn}
+                        onClick={() => setConfigModal({ product: prod, initialItem: item })}
+                        title="Ubah varian atau catatan"
+                      >
+                        <Pencil size={10} />
+                        <span>Ubah</span>
+                      </button>
+                    )}
+                  </div>
+                  {item.note && (
+                    <div style={{ fontSize: 11, color: 'var(--accent)', fontWeight: 600, marginTop: 2 }}>
+                      Catatan: {item.note}
+                    </div>
+                  )}
+                  <div className="tave-cart-price">{formatCurrency(item.subtotal)}</div>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+                  <button
+                    type="button"
+                    className={craft.cartDeleteBtn}
+                    onClick={() => setCart(prev => prev.filter(x => x.key !== item.key))}
+                    aria-label="Hapus item"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                  <div className="enozom-stepper">
+                    <button type="button" className="enozom-step-btn" onClick={() => updateQty(item.key, -1)}>
+                      <Minus size={12} />
+                    </button>
+                    <span className="tabular" style={{ fontSize: 12.5, fontWeight: 800, minWidth: 16, textAlign: 'center' }}>
+                      {item.qty}
+                    </span>
+                    <button type="button" className="enozom-step-btn plus" onClick={() => updateQty(item.key, 1)}>
+                      <Plus size={12} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="tave-order-foot">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5, marginBottom: 12 }}>
+            <CartPromoCard
+              appliedDiscount={appliedDiscount}
+              discountAmount={t.itemDiscount}
+              onOpenPromoPicker={() => (cart.length ? setPromoModal(true) : toast('Tambahkan menu terlebih dahulu', 'info'))}
+              onClearPromo={() => setAppliedDiscount(null)}
+            />
+
+            {t.customer && t.customer.loyaltyPoints > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ color: 'var(--text-muted)' }}>Poin Member ({t.customer.loyaltyPoints}p)</span>
+                <button
+                  type="button"
+                  onClick={() => setRedeemPoints(v => !v)}
+                  className={`${craft.pointsToggleBtn}${redeemPoints ? ` ${craft.pointsToggleBtnActive}` : ''}`}
+                >
+                  {redeemPoints ? `Ditukar (-${formatCurrency(t.pointsDiscount)})` : 'Tukar Poin'}
+                </button>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)' }}>
+              <span>Subtotal ({totalItems} item)</span>
+              <strong className="tabular" style={{ color: 'var(--text)' }}>{formatCurrency(t.subtotal)}</strong>
             </div>
-            <div className="cart-summary">
-              <div className="summary-row"><span>Subtotal</span><span>{formatCurrency(subtotalBase+totalItemDiscount)}</span></div>
-              {goFoodSurcharge>0&&<div className="summary-row" style={{color:'var(--accent)'}}><span>🛵 GoFood +20%</span><span>+{formatCurrency(goFoodSurcharge)}</span></div>}
-              {totalItemDiscount>0&&<div className="summary-row discount-row"><span>🏷️ Diskon</span><span>-{formatCurrency(totalItemDiscount)}</span></div>}
-              <div className="summary-row"><span>Pajak ({taxPercent}%)</span><span>{formatCurrency(tax)}</span></div>
-              <div className="summary-row total"><span>Total</span><span>{formatCurrency(total)}</span></div>
-              <button className="pay-btn" disabled={cart.length===0} onClick={()=>{setShowMobileCart(false);setShowPayment(true);}}>💳 Proses Pembayaran</button>
+
+            {t.packagingFee > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)' }}>
+                <span>Biaya Kemasan ({t.packagingQty}x)</span>
+                <strong className="tabular" style={{ color: 'var(--text)' }}>{formatCurrency(t.packagingFee)}</strong>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: 17, fontWeight: 800, paddingTop: 8, borderTop: '1px dashed var(--border-strong)' }}>
+              <span>Total</span>
+              <span className="tabular" style={{ color: 'var(--accent)', fontSize: 20 }}>{formatCurrency(t.total)}</span>
             </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ borderRadius: 999, padding: '0 15px', height: 48 }}
+              disabled={!cart.length}
+              onClick={promptSaveOpenBill}
+              title="Simpan Open Bill berdasarkan Nama Pelanggan"
+            >
+              <PauseCircle size={16} />
+              <span>Open Bill</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-pill"
+              style={{ height: 48, fontSize: 14 }}
+              disabled={!cart.length}
+              onClick={() => setPayModal(true)}
+            >
+              Bayar Pesanan
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {!mobileCartOpen && (
+        <button type="button" className="mobile-cart-fab" onClick={() => setMobileCartOpen(true)}>
+          <span>{totalItems} Item Dipilih</span>
+          <span className="tabular">{formatCurrency(t.total)} · Lihat</span>
+        </button>
+      )}
+
+      {configModal && (
+        <ProductConfigModal
+          product={configModal.product}
+          initialItem={configModal.initialItem}
+          rawMaterials={rawMaterials}
+          maxPortions={(prod, vName, cust) => {
+            const base = configModal.initialItem ? cart.filter(i => i.key !== configModal.initialItem.key) : cart;
+            return maxCraftable(prod, vName, base, cust);
+          }}
+          onConfirm={cfg => {
+            upsertCartItem(configModal.product, cfg);
+            setConfigModal(null);
+          }}
+          onClose={() => setConfigModal(null)}
+        />
+      )}
+
+      {customerModal && (
+        <CustomerMemberModal
+          customers={customers}
+          currentCustomerId={customerId}
+          user={user}
+          onSelectMember={id => {
+            setCustomerId(id);
+            if (!id) {
+              setRedeemPoints(false);
+              if (appliedDiscount?.memberOnly) setAppliedDiscount(null);
+            }
+            setCustomerModal(false);
+          }}
+          onMemberCreated={newMember => {
+            setCustomers(prev => [...prev, newMember]);
+            setCustomerId(newMember.id);
+            setCustomerModal(false);
+          }}
+          onClose={() => setCustomerModal(false)}
+        />
+      )}
+
+      {promoModal && (
+        <PromoPickerModal
+          discounts={discounts}
+          appliedDiscount={appliedDiscount}
+          subtotal={t.subtotal}
+          hasMember={!!customerId}
+          onApply={disc => {
+            setAppliedDiscount(disc);
+            setPromoModal(false);
+            toast(`Promo "${disc.name}" dipasang`, 'success');
+          }}
+          onClear={() => {
+            setAppliedDiscount(null);
+            setPromoModal(false);
+          }}
+          onClose={() => setPromoModal(false)}
+        />
+      )}
+
+      {saveBillModal && (
+        <div className="modal-overlay" onClick={() => setSaveBillModal(false)}>
+          <div className={`modal ${craft.modalAnimated}`} onClick={e => e.stopPropagation()} style={{ maxWidth: 420 }}>
+            <div className="modal-header">
+              <div>
+                <div className="modal-title">Simpan Open Bill</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Tagihan sementara berdasarkan nama pelanggan</div>
+              </div>
+              <button type="button" className="modal-close" onClick={() => setSaveBillModal(false)} aria-label="Tutup">
+                <X size={15} />
+              </button>
+            </div>
+            <form onSubmit={confirmSaveOpenBill}>
+              <div className="modal-body">
+                <div className="form-group">
+                  <label className="form-label">Nama Pelanggan / Pemilik Tagihan *</label>
+                  <input
+                    className="form-control"
+                    value={billLabelInput}
+                    onChange={e => setBillLabelInput(e.target.value)}
+                    placeholder="Contoh: Bapak Andi / Kak Sari"
+                    autoFocus
+                  />
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label">Catatan Tagihan (Opsional)</label>
+                  <input
+                    className="form-control"
+                    value={billNoteInput}
+                    onChange={e => setBillNoteInput(e.target.value)}
+                    placeholder="Contoh: Menunggu teman datang / tambah makan nanti"
+                  />
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary btn-pill" onClick={() => setSaveBillModal(false)}>Batal</button>
+                <button type="submit" className="btn btn-primary btn-pill">Simpan Open Bill</button>
+              </div>
+            </form>
           </div>
         </div>
       )}
 
-      {/* MODALS */}
-      {orderOptionsProduct&&<OrderOptionsModal product={orderOptionsProduct} onConfirm={handleOrderOptionsConfirm} onClose={()=>setOrderOptionsProduct(null)}/>}
-      {showHoldModal&&<HoldOrderModal cart={cart} orderType={orderType} onConfirm={handleHold} onClose={()=>setShowHoldModal(false)}/>}
-      {showRecallModal&&<RecallOrderModal held={heldOrders} onRecall={handleRecall} onDelete={handleDeleteHeld} onClose={()=>setShowRecallModal(false)}/>}
-      {showSplitPayment&&<SplitPaymentModal total={total} onConfirm={splits=>{setSplitPayments(splits);handlePayment(splits);}} onClose={()=>setShowSplitPayment(false)}/>}
-
-      {/* PAYMENT MODAL */}
-      {showPayment&&(
-        <div className="modal-overlay" onClick={()=>setShowPayment(false)}>
-          <div className="modal" onClick={e=>e.stopPropagation()}>
-            <div className="modal-header"><div className="modal-title">Pembayaran</div><button className="modal-close" onClick={()=>setShowPayment(false)}><X size={16}/></button></div>
+      {openBillListModal && (
+        <div className="modal-overlay" onClick={() => setOpenBillListModal(false)}>
+          <div className={`modal modal-md ${craft.modalAnimated}`} onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <div className="modal-title">Daftar Open Bill Aktif ({openBills.length})</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Cari berdasarkan nama pelanggan untuk melanjutkan pesanan</div>
+              </div>
+              <button type="button" className="modal-close" onClick={() => setOpenBillListModal(false)} aria-label="Tutup">
+                <X size={15} />
+              </button>
+            </div>
             <div className="modal-body">
-              {isMember&&<div style={{padding:'10px 14px',background:'rgba(90,138,60,0.1)',borderRadius:8,marginBottom:16,fontSize:13,color:'var(--success)'}}>👤 Pelanggan: <strong>{selectedCustomer.name}</strong> — {selectedCustomer.loyaltyPoints} poin</div>}
-              {orderType!=='Dine-in'&&<div style={{padding:'8px 14px',background:'rgba(201,136,46,0.08)',borderRadius:8,marginBottom:12,fontSize:12,color:'var(--accent)'}}>Tipe: {orderType==='GoFood'?'🛵':'🥡'} {orderType}{orderType==='GoFood'&&` (+${formatCurrency(goFoodSurcharge)})`}</div>}
-              <div className="payment-methods">
-                {[['💵','Tunai'],['💳','Kartu'],['📱','QRIS']].map(([icon,name])=>(
-                  <button key={name} className={`payment-method-btn${paymentMethod===name?' selected':''}`} onClick={()=>{setPaymentMethod(name);setCashAmount('');}}>
-                    <span className="method-icon">{icon}</span><span className="method-name">{name}</span>
-                  </button>
-                ))}
-              </div>
-              <div style={{background:'var(--surface)',borderRadius:10,padding:16,marginBottom:16}}>
-                {totalItemDiscount>0&&<div style={{display:'flex',justifyContent:'space-between',fontSize:12,color:'var(--success)',marginBottom:4}}><span>🏷️ Diskon Produk</span><span>-{formatCurrency(totalItemDiscount)}</span></div>}
-                {goFoodSurcharge>0&&<div style={{display:'flex',justifyContent:'space-between',fontSize:12,color:'var(--accent)',marginBottom:4}}><span>🛵 GoFood +20%</span><span>+{formatCurrency(goFoodSurcharge)}</span></div>}
-                {pointsDiscount>0&&<div style={{display:'flex',justifyContent:'space-between',fontSize:12,color:'var(--accent)',marginBottom:4}}><span>⭐ Poin ({pointsToRedeem} pts)</span><span>-{formatCurrency(pointsDiscount)}</span></div>}
-                <div style={{display:'flex',justifyContent:'space-between',marginTop:6}}><span style={{color:'var(--text-muted)'}}>Total Tagihan</span><span style={{fontWeight:800,fontSize:22,color:'var(--primary)'}}>{formatCurrency(total)}</span></div>
-                {isMember&&<div style={{fontSize:12,color:'var(--accent)',marginTop:6}}>+{earnedPoints} poin akan diperoleh</div>}
-              </div>
-              {paymentMethod==='Tunai'&&(
-                <div className="form-group">
-                  <label className="form-label">Uang Diterima</label>
-                  <input className="form-control" type="text" inputMode="numeric" value={cashAmount} onChange={e=>setCashAmount(formatInputRupiah(e.target.value))} placeholder={`Min. ${formatCurrency(total)}`} style={{fontSize:18,fontWeight:700,textAlign:'right'}}/>
-                  {parseRupiah(cashAmount)>=total&&<div style={{marginTop:10,padding:10,background:'rgba(22,163,74,0.08)',borderRadius:8,display:'flex',justifyContent:'space-between'}}><span style={{color:'var(--success)',fontWeight:600}}>Kembalian</span><span style={{color:'var(--success)',fontWeight:800,fontSize:18}}>{formatCurrency(change)}</span></div>}
+              {openBills.length > 0 && (
+                <div style={{ position: 'relative', marginBottom: 12 }}>
+                  <Search size={15} style={{ position: 'absolute', left: 13, top: 12.5, color: 'var(--text-dim)' }} />
+                  <input
+                    className="form-control"
+                    style={{ paddingLeft: 36 }}
+                    value={openBillSearch}
+                    onChange={e => setOpenBillSearch(e.target.value)}
+                    placeholder="Cari nama pelanggan Open Bill..."
+                    autoFocus
+                  />
+                </div>
+              )}
+
+              {!filteredOpenBills.length ? (
+                <div className="empty-state" style={{ padding: '28px 12px' }}>
+                  <Receipt size={30} />
+                  <p>Belum ada Open Bill aktif</p>
+                </div>
+              ) : (
+                <div style={{ maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {filteredOpenBills.map(b => (
+                    <div key={b.id} style={{ background: 'var(--surface-subtle)', border: '1px solid var(--border)', borderRadius: 16, padding: '12px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                          <strong style={{ fontSize: 14 }}>{b.customerLabel || 'Pelanggan'}</strong>
+                          <span className="badge badge-muted">{(settings.enableTableNumber && b.tableTag) || b.orderType}</span>
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 3 }}>
+                          {(b.cart || []).length} menu · <strong style={{ color: 'var(--accent)' }}>{formatCurrency(b.totalPreview || 0)}</strong> · {formatClockWib(b.createdAt)}
+                        </div>
+                        {b.note && (
+                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)', fontStyle: 'italic', marginTop: 2 }}>
+                            {b.note}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-xs"
+                          onClick={() => {
+                            const rem = openBills.filter(x => x.id !== b.id);
+                            setOpenBills(rem);
+                            localStorage.setItem('welasih_held_orders', JSON.stringify(rem));
+                          }}
+                          aria-label="Hapus Open Bill"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                        <button type="button" className="btn btn-primary btn-sm btn-pill" onClick={() => resumeOpenBill(b)}>
+                          Buka Bill
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
-            <div className="modal-footer" style={{flexWrap:'wrap',gap:8}}>
-              <button className="btn btn-secondary" onClick={()=>setShowPayment(false)}>Batal</button>
-              <button className="btn btn-secondary" onClick={()=>{setShowPayment(false);setShowSplitPayment(true);}} style={{display:'flex',alignItems:'center',gap:6}}><SplitSquareHorizontal size={14}/>Split</button>
-              <button className="btn btn-primary" onClick={()=>handlePayment(null)} disabled={paymentMethod==='Tunai'&&(!cashAmount||parseRupiah(cashAmount)<total)}>✓ Konfirmasi Bayar</button>
-            </div>
           </div>
         </div>
       )}
 
-      {/* RECEIPT — DUAL PRINT */}
-      {showReceipt&&lastOrder&&(
-        <div className="modal-overlay" onClick={()=>setShowReceipt(false)}>
-          <div className="modal modal-lg" onClick={e=>e.stopPropagation()}>
-            <div className="modal-header"><div className="modal-title">Struk Pembayaran</div><button className="modal-close" onClick={()=>setShowReceipt(false)}><X size={16}/></button></div>
-            <div className="modal-body" style={{display:'flex',gap:16,flexWrap:'wrap',justifyContent:'center'}}>
-              {/* Customer Receipt */}
-              <div className="receipt" id="receipt-customer" style={{flex:1,minWidth:260}}>
-                <div className="receipt-header">
-                  <img src="/logo.png" alt="Welasih" style={{width:60,height:60,borderRadius:10,objectFit:'cover',margin:'0 auto 8px',display:'block'}}/>
-                  <div className="receipt-brand">Welasih</div>
-                  <div style={{fontSize:12,color:'#666'}}>Sistem Kasir Modern</div>
-                  <hr className="receipt-divider"/>
-                  <div style={{fontSize:12}}>{new Date(lastOrder.createdAt).toLocaleString('id-ID')}</div>
-                  <div style={{fontFamily:'monospace',fontSize:11,color:'#888'}}>{lastOrder.receiptNo}</div>
-                  {lastOrder.customerName&&<div style={{fontSize:12,marginTop:4,fontWeight:600}}>👤 {lastOrder.customerName}</div>}
-                  {lastOrder.orderType&&<div style={{fontSize:11,marginTop:2,color:'#888'}}>{lastOrder.orderType}</div>}
-                </div>
-                <hr className="receipt-divider"/>
-                {lastOrder.items.map((item,i)=>(
-                  <div key={i}>
-                    <div className="receipt-row"><span>{item.name} x{item.qty}</span><span>{formatCurrency(item.subtotal)}</span></div>
-                    {item.note&&<div style={{fontSize:10,fontStyle:'italic',color:'#888',marginBottom:4,paddingLeft:8}}>📝 {item.note}</div>}
-                  </div>
-                ))}
-                <hr className="receipt-divider"/>
-                {(lastOrder.itemDiscount||0)>0&&<div className="receipt-row" style={{color:'green'}}><span>Diskon Produk</span><span>-{formatCurrency(lastOrder.itemDiscount)}</span></div>}
-                {(lastOrder.goFoodSurcharge||0)>0&&<div className="receipt-row" style={{color:'orange'}}><span>GoFood +20%</span><span>+{formatCurrency(lastOrder.goFoodSurcharge)}</span></div>}
-                {(lastOrder.pointsRedeemed||0)>0&&<div className="receipt-row" style={{color:'green'}}><span>Tukar Poin ({lastOrder.pointsRedeemed} pts)</span><span>-{formatCurrency(lastOrder.pointsDiscount)}</span></div>}
-                <div className="receipt-row"><span>Pajak ({taxPercent}%)</span><span>{formatCurrency(lastOrder.tax)}</span></div>
-                <div className="receipt-row total"><span>TOTAL</span><span>{formatCurrency(lastOrder.total)}</span></div>
-                <div className="receipt-row"><span>Bayar ({lastOrder.paymentMethod})</span><span>{lastOrder.paymentMethod==='Tunai'?formatCurrency(parseRupiah(cashAmount)||lastOrder.total):lastOrder.paymentMethod}</span></div>
-                {(lastOrder.change||0)>0&&<div className="receipt-row"><span>Kembalian</span><span>{formatCurrency(lastOrder.change)}</span></div>}
-                {(lastOrder.pointsEarned||0)>0&&<div className="receipt-row" style={{color:'#8B4513'}}><span>⭐ Poin diperoleh</span><span>+{lastOrder.pointsEarned} poin</span></div>}
-                <hr className="receipt-divider"/>
-                <div className="receipt-footer">
-                  Terima kasih telah berkunjung!<br/>Welasih Cafe<br/><br/>
-                  <div style={{fontSize:11,color:'#888'}}>WiFi: Welasih_LT2 / Welasih_LT3<br/>Pass: uripurup</div>
-                </div>
-              </div>
+      {payModal && (
+        <CenteredPaymentModal
+          totals={t}
+          cart={cart}
+          orderType={orderType}
+          tableTag={tableTag}
+          customerLabel={activeCustomerLabel}
+          settings={settings}
+          appliedDiscount={appliedDiscount}
+          redeemPoints={redeemPoints}
+          onTogglePoints={setRedeemPoints}
+          processing={payProcessing}
+          onSubmit={executeOrderPayment}
+          onClose={() => setPayModal(false)}
+        />
+      )}
 
-              {/* Checker / Barista Receipt */}
-              <div className="receipt" id="receipt-checker" style={{flex:1,minWidth:260}}>
-                <div className="receipt-header">
-                  <div style={{fontWeight:800,fontSize:16,marginBottom:2}}>☕ CHECKER BARISTA</div>
-                  <hr className="receipt-divider"/>
-                  <div style={{fontFamily:'monospace',fontSize:12,fontWeight:700}}>{lastOrder.receiptNo}</div>
-                  <div style={{fontSize:12}}>{new Date(lastOrder.createdAt).toLocaleString('id-ID')}</div>
-                  {lastOrder.orderType&&<div style={{fontSize:13,marginTop:4,fontWeight:700,background:'#f3f4f6',padding:'4px 10px',borderRadius:6,display:'inline-block'}}>{lastOrder.orderType}</div>}
-                </div>
-                <hr className="receipt-divider"/>
-                {lastOrder.items.map((item,i)=>(
-                  <div key={i} style={{marginBottom:8}}>
-                    <div style={{display:'flex',justifyContent:'space-between',fontWeight:600}}><span>{item.name}</span><span>x{item.qty}</span></div>
-                    {item.note&&<div style={{fontSize:11,fontStyle:'italic',color:'#666',paddingLeft:8}}>📝 {item.note}</div>}
-                  </div>
-                ))}
-                <hr className="receipt-divider"/>
-                <div className="receipt-footer" style={{fontWeight:600}}>Selesaikan pesanan di atas ☝️</div>
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={()=>{
-                const checker = document.getElementById('receipt-checker');
-                if (checker) checker.classList.add('receipt-print-hide');
-                const customer = document.getElementById('receipt-customer');
-                if (customer) customer.classList.add('receipt-print-target');
-                window.print();
-                setTimeout(()=>{if(checker)checker.classList.remove('receipt-print-hide');if(customer)customer.classList.remove('receipt-print-target');},500);
-              }}><Printer size={14}/> Cetak Struk Pelanggan</button>
-              <button className="btn btn-amber" onClick={()=>{
-                const customer = document.getElementById('receipt-customer');
-                if (customer) customer.classList.add('receipt-print-hide');
-                const checker = document.getElementById('receipt-checker');
-                if (checker) checker.classList.add('receipt-print-target');
-                window.print();
-                setTimeout(()=>{if(customer)customer.classList.remove('receipt-print-hide');if(checker)checker.classList.remove('receipt-print-target');},500);
-              }}><Printer size={14}/> Cetak Checker Barista</button>
-              <button className="btn btn-primary" onClick={()=>setShowReceipt(false)}>Selesai</button>
-            </div>
-          </div>
-        </div>
+      {completedReceipt && (
+        <PaymentSuccessReceiptModal
+          receipt={completedReceipt}
+          settings={settings}
+          onClose={() => setCompletedReceipt(null)}
+        />
       )}
     </div>
   );

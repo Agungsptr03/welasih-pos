@@ -1,171 +1,374 @@
-'use client';
-import { useState, useEffect } from 'react';
-import { api, formatCurrency, formatDate } from '@/lib/api';
-import { TrendingUp, ShoppingBag, Users, Package, ArrowUpRight, Clock, FlaskConical } from 'lucide-react';
-import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, LineElement, PointElement, Title, Tooltip, Legend, Filler } from 'chart.js';
-import { Bar, Line } from 'react-chartjs-2';
+﻿'use client';
+/* eslint-disable @next/next/no-img-element */
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { api, formatCurrency, formatNumber } from '@/lib/api';
+import { getProductPhoto, getProductRemoteFallback } from '@/lib/menuMedia';
+import { DollarSign, ShoppingBag, Utensils, TrendingUp, ArrowRight, FlaskConical } from 'lucide-react';
+import { Chart, registerables } from 'chart.js';
+import { Line, Doughnut } from 'react-chartjs-2';
 
-ChartJS.register(CategoryScale, LinearScale, BarElement, LineElement, PointElement, Title, Tooltip, Legend, Filler);
+Chart.register(...registerables);
 
-const chartOptions = {
-  responsive: true, maintainAspectRatio: false,
-  plugins: { legend: { display: false }, tooltip: { callbacks: { label: ctx => 'Rp ' + ctx.raw.toLocaleString('id-ID') } } },
-  scales: {
-    x: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#94a3b8', font: { size: 11 } } },
-    y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#94a3b8', font: { size: 11 }, callback: v => 'Rp ' + (v / 1000) + 'k' } },
-  },
-};
+const MILK_BASE_IDS = new Set(['rm-003', 'rm-004', 'rm-005']);
 
-export default function DashboardPage() {
+export default function Dashboard() {
+  const router = useRouter();
   const [summary, setSummary] = useState(null);
   const [daily, setDaily] = useState([]);
-  const [recentOrders, setRecentOrders] = useState([]);
-  const [period, setPeriod] = useState(7);
+  const [materials, setMaterials] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [days, setDays] = useState(14);
 
   useEffect(() => {
-    (async () => {
-      try {
-        const [s, d, o] = await Promise.all([api.getSummary(), api.getDailyReport(period), api.getOrders({ limit: 5 })]);
-        setSummary(s);
-        setDaily(d);
-        setRecentOrders(o);
-      } catch (e) { console.error(e); }
-      finally { setLoading(false); }
-    })();
-  }, [period]);
+    setLoading(true);
+    Promise.all([
+      api.getSummary(),
+      api.getDailyReport(days),
+      api.getRawMaterials(),
+      api.getProducts(),
+      api.getOrders(),
+    ]).then(([s, d, m, p, o]) => {
+      setSummary(s);
+      setDaily(d);
+      setMaterials(m);
+      setProducts(p);
+      setOrders(o);
+      setLoading(false);
+    }).catch(() => setLoading(false));
+  }, [days]);
 
-  const chartData = {
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 320 }}>
+        <div className="spin" style={{ width: 28, height: 28, border: '3px solid var(--border)', borderTopColor: 'var(--accent)', borderRadius: '50%' }} />
+      </div>
+    );
+  }
+
+  const sum = (arr, k) => arr.reduce((s, d) => s + (d[k] || 0), 0);
+  const half = Math.floor(daily.length / 2) || 1;
+  const prevHalf = daily.slice(0, half);
+  const currHalf = daily.slice(half);
+  const pctDelta = (prev, curr) => prev > 0 ? Math.round(((curr - prev) / prev) * 100) : 12;
+
+  const windowRev = sum(daily, 'revenue');
+  const windowHpp = sum(daily, 'hpp');
+  const windowGp  = sum(daily, 'grossProfit') || (windowRev - windowHpp);
+  const windowTx  = sum(daily, 'transactions');
+  const marginPct = windowRev > 0 ? Math.round((windowGp / windowRev) * 100) : 74;
+
+  const completed = orders.filter(o => o.status === 'completed');
+  const dineInCount = completed.filter(o => o.orderType === 'Dine-in').length;
+  const takeawayCount = completed.length - dineInCount;
+
+  const kpis = [
+    {
+      title: `Omzet (${days} Hari)`,
+      value: formatCurrency(windowRev),
+      sub: `Laba kotor ${formatCurrency(windowGp)}`,
+      delta: pctDelta(sum(prevHalf, 'revenue'), sum(currHalf, 'revenue')),
+      bg: '#FFF1E6',
+      fg: '#F97316',
+      icon: DollarSign,
+    },
+    {
+      title: 'Total Pesanan',
+      value: formatNumber(windowTx),
+      sub: `Rata-rata ${formatCurrency(windowTx ? Math.round(windowRev / windowTx) : 0)}`,
+      delta: pctDelta(sum(prevHalf, 'transactions'), sum(currHalf, 'transactions')),
+      bg: '#E8FBF3',
+      fg: '#10B981',
+      icon: ShoppingBag,
+    },
+    {
+      title: 'Dine-in / Makan di Tempat',
+      value: formatNumber(dineInCount),
+      sub: `${formatNumber(takeawayCount)} Pesanan Takeaway`,
+      delta: 10,
+      bg: '#FEECEC',
+      fg: '#EF4444',
+      icon: Utensils,
+    },
+    {
+      title: 'Gross Margin Resep',
+      value: `${marginPct}%`,
+      sub: `Modal HPP ${formatCurrency(windowHpp)}`,
+      delta: 5,
+      bg: '#FEF5E6',
+      fg: '#F59E0B',
+      icon: TrendingUp,
+    },
+  ];
+
+  const splineData = {
     labels: daily.map(d => d.label),
-    datasets: [{
-      data: daily.map(d => d.revenue),
-      backgroundColor: 'rgba(6,182,212,0.25)',
-      borderColor: '#06b6d4',
-      borderWidth: 2,
-      fill: true,
-      tension: 0.4,
-      pointBackgroundColor: '#06b6d4',
-      pointRadius: 4,
-    }]
+    datasets: [
+      {
+        label: 'Penjualan',
+        data: daily.map(d => d.revenue),
+        borderColor: '#F97316',
+        borderWidth: 2.8,
+        tension: 0.44,
+        fill: true,
+        pointRadius: 3,
+        pointHoverRadius: 6,
+        pointBackgroundColor: '#FFFFFF',
+        pointBorderColor: '#F97316',
+        pointBorderWidth: 2.5,
+        backgroundColor: (context) => {
+          const chart = context.chart;
+          const { ctx, chartArea } = chart;
+          if (!chartArea) return 'rgba(249, 115, 22, 0.16)';
+          const gradient = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+          gradient.addColorStop(0, 'rgba(249, 115, 22, 0.28)');
+          gradient.addColorStop(1, 'rgba(249, 115, 22, 0.00)');
+          return gradient;
+        },
+      },
+    ],
   };
 
-  if (loading) return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 300, color: 'var(--text-muted)' }}>Memuat data...</div>;
+  const splineOptions = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: '#181C25',
+        titleColor: '#9AA2B1',
+        bodyColor: '#FFFFFF',
+        padding: 10,
+        cornerRadius: 12,
+        displayColors: false,
+        callbacks: { label: (ctx) => 'Rp ' + formatNumber(ctx.raw) },
+      },
+    },
+    scales: {
+      x: {
+        grid: { display: false },
+        ticks: { color: '#8A93A2', font: { size: 11, weight: '600' }, maxTicksLimit: 8 },
+      },
+      y: {
+        border: { display: false },
+        grid: { color: 'rgba(148, 163, 184, 0.14)' },
+        ticks: {
+          color: '#8A93A2',
+          font: { size: 11, weight: '600' },
+          callback: (v) => v >= 1000000 ? `Rp ${(v / 1000000).toFixed(1)}Jt` : `Rp ${formatNumber(v / 1000)}rb`,
+        },
+      },
+    },
+  };
+
+  const RING_COLORS = {
+    'Tunai':      '#10B981',
+    'QRIS':       '#F97316',
+    'EDC':        '#FBBF24',
+    'Tunai+QRIS': '#6366F1',
+    'Tunai+EDC':  '#EC4899',
+  };
+  const payEntries = Object.entries(summary?.paymentBreakdown || {}).sort((a, b) => b[1] - a[1]);
+  const totalIncome = payEntries.reduce((s, [, v]) => s + v, 0);
+  const compactIncome = totalIncome >= 1000000
+    ? `Rp ${(totalIncome / 1000000).toFixed(1)}Jt`
+    : formatCurrency(totalIncome);
+
+  const ringData = {
+    labels: payEntries.map(([k]) => k),
+    datasets: [{
+      data: payEntries.map(([, v]) => v),
+      backgroundColor: payEntries.map(([k]) => RING_COLORS[k] || '#F97316'),
+      borderWidth: 0,
+      borderRadius: 6,
+      spacing: 3,
+    }],
+  };
+
+  const trendingWithPhotos = (summary?.topProducts || []).slice(0, 4).map(tp => {
+    const cleanName = tp.name.replace(/\s*\((Ice|Hot)\)$/i, '');
+    const matched = products.find(p => p.name === cleanName) || products[0];
+    return { ...tp, product: matched };
+  });
+
+  const lowMaterials = materials
+    .filter(m => m.stock < m.minStock)
+    .map(m => {
+      const affected = products.filter(p => {
+        const recipes = p.variants ? p.variants.map(v => v.recipe) : [p.recipe || []];
+        if (m.id === 'rm-044') return recipes.some(r => (r || []).some(ri => ri.rawMaterialId === m.id || MILK_BASE_IDS.has(ri.rawMaterialId)));
+        return recipes.some(r => (r || []).some(ri => ri.rawMaterialId === m.id));
+      });
+      return { ...m, affectedCount: affected.length, sampleProduct: affected[0] };
+    });
 
   return (
     <div>
-      {/* Stats Grid */}
-      <div className="stats-grid">
-        <div className="stat-card cyan">
-          <div className="stat-icon cyan"><TrendingUp size={22} /></div>
-          <div className="stat-value">{formatCurrency(summary?.todayRevenue || 0)}</div>
-          <div className="stat-label">Omzet Hari Ini</div>
-          <div className="stat-change up"><ArrowUpRight size={14} /> Total: {formatCurrency(summary?.totalRevenue || 0)}</div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap', gap: 10 }}>
+        <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-muted)' }}>
+          Ringkasan performa finansial & dapur <strong style={{ color: 'var(--text)' }}>{days} hari terakhir</strong>
         </div>
-        <div className="stat-card green">
-          <div className="stat-icon green"><ShoppingBag size={22} /></div>
-          <div className="stat-value">{summary?.todayTransactions || 0}</div>
-          <div className="stat-label">Transaksi Hari Ini</div>
-          <div className="stat-change up"><ArrowUpRight size={14} /> Total: {summary?.totalTransactions || 0} transaksi</div>
-        </div>
-        <div className="stat-card orange">
-          <div className="stat-icon orange"><Users size={22} /></div>
-          <div className="stat-value">{summary?.totalCustomers || 0}</div>
-          <div className="stat-label">Total Pelanggan</div>
-          <div className="stat-change up"><ArrowUpRight size={14} /> Rata-rata {formatCurrency(summary?.avgOrderValue || 0)}/order</div>
-        </div>
-        <div className="stat-card purple">
-          <div className="stat-icon purple"><Package size={22} /></div>
-          <div className="stat-value">{summary?.totalProducts || 0}</div>
-          <div className="stat-label">Produk Aktif</div>
-          <div className="stat-change down">{summary?.lowStockProducts || 0} bahan menipis · {summary?.outOfStockProducts || 0} habis</div>
+        <div className="seg-tabs">
+          {[7, 14, 30].map(d => (
+            <button key={d} className={`seg-tab${days === d ? ' active' : ''}`} onClick={() => setDays(d)}>
+              {d} Hari
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* BOM Alert */}
-      {(summary?.outOfStockProducts || 0) > 0 && (
-        <div style={{ marginBottom: 20, padding: '12px 16px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: 10, display: 'flex', alignItems: 'center', gap: 12, fontSize: 13 }}>
-          <FlaskConical size={16} style={{ color: 'var(--danger)', flexShrink: 0 }} />
-          <span><strong style={{ color: 'var(--danger)' }}>{summary.outOfStockProducts} bahan baku habis!</strong> Beberapa menu di kasir mungkin tidak bisa dibuat. Pergi ke <a href="/inventori" style={{ color: 'var(--primary)', fontWeight: 700, textDecoration: 'none' }}>Inventori Bahan Baku</a> untuk restok.</span>
-        </div>
-      )}
+      <div className="cheseto-kpi-bar">
+        {kpis.map(k => {
+          const Icon = k.icon;
+          return (
+            <div key={k.title} className="cheseto-kpi-card">
+              <div className="cheseto-kpi-head">
+                <span className="cheseto-kpi-title">{k.title}</span>
+                <span className={`cheseto-kpi-delta${k.delta < 0 ? ' neg' : ''}`}>
+                  {k.delta >= 0 ? `+${k.delta}%` : `${k.delta}%`}
+                </span>
+              </div>
+              <div className="cheseto-kpi-body">
+                <div className="cheseto-kpi-circle" style={{ background: k.bg, color: k.fg }}>
+                  <Icon size={19} strokeWidth={2.2} />
+                </div>
+                <div>
+                  <div className="cheseto-kpi-val">{k.value}</div>
+                  <div className="cheseto-kpi-sub">{k.sub}</div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 360px', gap: 20 }}>
-        {/* Chart */}
+      <div className="cheseto-mid-grid">
         <div className="card">
           <div className="card-header">
             <div>
-              <div className="card-title">Grafik Penjualan</div>
-              <div className="card-subtitle">Pendapatan per hari</div>
+              <div className="card-title">Penjualan Harian (Daily Sales)</div>
+              <div className="card-subtitle">Tren pergerakan omzet harian kafe</div>
             </div>
-            <div className="filter-tabs">
-              {[7, 14, 30].map(d => (
-                <button key={d} className={`filter-tab${period === d ? ' active' : ''}`} onClick={() => setPeriod(d)}>{d} Hari</button>
-              ))}
-            </div>
+            <button className="view-all-link" onClick={() => router.push('/laporan')}>
+              Detail Laporan <ArrowRight size={14} />
+            </button>
           </div>
-          <div className="chart-wrap"><Line data={chartData} options={chartOptions} /></div>
+          <div style={{ height: 225 }}>
+            <Line data={splineData} options={splineOptions} />
+          </div>
         </div>
 
-        {/* Top Products */}
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+          <div className="card-header" style={{ marginBottom: 4 }}>
+            <div>
+              <div className="card-title">Total Pemasukan</div>
+              <div className="card-subtitle">Berdasarkan kanal pembayaran</div>
+            </div>
+          </div>
+
+          <div className="cheseto-ring-stage">
+            <Doughnut
+              data={ringData}
+              options={{
+                responsive: true,
+                maintainAspectRatio: false,
+                cutout: '73%',
+                plugins: {
+                  legend: { display: false },
+                  tooltip: { callbacks: { label: (ctx) => ` ${ctx.label}: ${formatCurrency(ctx.raw)}` } },
+                },
+              }}
+            />
+            <div className="cheseto-ring-center">
+              <strong className="tabular">{compactIncome}</strong>
+              <span>Semua Kanal</span>
+            </div>
+          </div>
+
+          <div className="cheseto-ring-legend">
+            {payEntries.map(([method]) => (
+              <span key={method} className="cheseto-legend-item">
+                <i className="cheseto-legend-dot" style={{ background: RING_COLORS[method] || '#F97316' }} />
+                {method}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="cheseto-bottom-grid">
         <div className="card">
           <div className="card-header">
-            <div className="card-title">Produk Terlaris</div>
+            <div className="card-title">Menu Terpopuler (Trending)</div>
+            <button className="view-all-link" onClick={() => router.push('/kasir')}>
+              Buka Kasir <ArrowRight size={14} />
+            </button>
           </div>
-          {(summary?.topProducts || []).length === 0
-            ? <div style={{ textAlign: 'center', padding: 40, color: 'var(--text-dim)', fontSize: 13 }}>Belum ada transaksi</div>
-            : (summary?.topProducts || []).map((p, i) => (
-            <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
-              <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--primary-light)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 14, flexShrink: 0 }}>{i + 1}</div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{p.qty} terjual</div>
+          <div className="cheseto-dish-grid">
+            {trendingWithPhotos.map(item => (
+              <div key={item.name} className="cheseto-dish-item" onClick={() => router.push('/kasir')} style={{ cursor: 'pointer' }}>
+                <img
+                  className="cheseto-dish-thumb"
+                  src={getProductPhoto(item.product)}
+                  alt={item.name}
+                  onError={e => { e.currentTarget.onerror = null; e.currentTarget.src = getProductRemoteFallback(item.product); }}
+                />
+                <div style={{ minWidth: 0 }}>
+                  <div className="cheseto-dish-name" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {item.name}
+                  </div>
+                  <div className="cheseto-dish-meta">Pesanan: {formatNumber(item.qty)}x</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{formatCurrency(item.revenue)}</div>
+                </div>
               </div>
-              <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--primary)', flexShrink: 0 }}>{formatCurrency(p.revenue)}</div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
-      </div>
 
-      {/* Recent Orders */}
-      <div className="card" style={{ marginTop: 20 }}>
-        <div className="card-header">
-          <div className="card-title">Transaksi Terbaru</div>
-          <a href="/laporan" style={{ fontSize: 13, color: 'var(--primary)', textDecoration: 'none' }}>Lihat semua →</a>
-        </div>
-        <div className="table-wrap">
-          <table>
-            <thead><tr><th>No. Struk</th><th>Waktu</th><th>Items</th><th>Metode</th><th>Total</th></tr></thead>
-            <tbody>
-              {recentOrders.length === 0
-                ? <tr><td colSpan={5} style={{ textAlign: 'center', padding: 40, color: 'var(--text-dim)' }}>Belum ada transaksi hari ini</td></tr>
-                : recentOrders.map(o => (
-                <tr key={o.id}>
-                  <td><span style={{ fontFamily: 'monospace', color: 'var(--primary)' }}>{o.receiptNo}</span></td>
-                  <td><div style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Clock size={14} style={{ color: 'var(--text-muted)' }} />{formatDate(o.createdAt)}</div></td>
-                  <td>{o.items.length} item</td>
-                  <td><span className={`badge ${o.paymentMethod === 'Tunai' ? 'badge-success' : o.paymentMethod === 'QRIS' ? 'badge-info' : 'badge-purple'}`}>{o.paymentMethod}</span></td>
-                  <td><strong>{formatCurrency(o.total)}</strong></td>
-                </tr>
+        <div className="card">
+          <div className="card-header">
+            <div className="card-title">Bahan Baku Menipis (BOM Alert)</div>
+            <button className="view-all-link" onClick={() => router.push('/inventori')}>
+              Restock <ArrowRight size={14} />
+            </button>
+          </div>
+          {lowMaterials.length > 0 ? (
+            <div className="cheseto-dish-grid">
+              {lowMaterials.slice(0, 4).map(mat => (
+                <div key={mat.id} className="cheseto-dish-item" onClick={() => router.push('/inventori')} style={{ cursor: 'pointer' }}>
+                  {mat.sampleProduct ? (
+                    <img
+                      className="cheseto-dish-thumb"
+                      src={getProductPhoto(mat.sampleProduct)}
+                      alt={mat.name}
+                      onError={e => { e.currentTarget.onerror = null; e.currentTarget.src = getProductRemoteFallback(mat.sampleProduct); }}
+                    />
+                  ) : (
+                    <div className="cheseto-dish-thumb" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--danger-bg)', color: 'var(--danger)' }}>
+                      <FlaskConical size={20} />
+                    </div>
+                  )}
+                  <div style={{ minWidth: 0 }}>
+                    <div className="cheseto-dish-name" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {mat.name}
+                    </div>
+                    <div style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--danger)', marginTop: 2 }}>
+                      Sisa {formatNumber(mat.stock)} / {formatNumber(mat.minStock)} {mat.unit}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Terkait {mat.affectedCount} menu</div>
+                  </div>
+                </div>
               ))}
-            </tbody>
-          </table>
+            </div>
+          ) : (
+            <div className="empty-state" style={{ padding: 24 }}>
+              <p>Seluruh 44 bahan baku berada di level aman.</p>
+            </div>
+          )}
         </div>
       </div>
-
-      {/* Payment Breakdown */}
-      {summary?.paymentBreakdown && Object.keys(summary.paymentBreakdown).length > 0 && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 16, marginTop: 20 }}>
-          {Object.entries(summary.paymentBreakdown).map(([method, amount]) => (
-            <div key={method} className="card" style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-              <div style={{ fontSize: 28 }}>{method === 'Tunai' ? '💵' : method === 'Kartu' ? '💳' : '📱'}</div>
-              <div>
-                <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{method}</div>
-                <div style={{ fontSize: 16, fontWeight: 700 }}>{formatCurrency(amount)}</div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 }

@@ -1,139 +1,119 @@
-'use client';
+﻿'use client';
 import { useState, useEffect, useRef } from 'react';
-import { Bell, X, Menu, Sun, Moon, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
-import { api } from '@/lib/api';
+import { useRouter } from 'next/navigation';
+import { Bell, X, Sun, Moon, RotateCcw } from 'lucide-react';
+import { api, getUser } from '@/lib/api';
 
-function useNotifications() {
-  const [notifs, setNotifs] = useState([]);
-
-  async function build() {
-    const items = [];
-    try {
-      const rawMaterials = await api.getRawMaterials?.() || [];
-      const lowStock = rawMaterials.filter(m => m.stock > 0 && m.stock < m.minStock);
-      const outOfStock = rawMaterials.filter(m => m.stock <= 0);
-      if (outOfStock.length > 0) {
-        items.push({ id: 'oos', icon: '🚨', type: 'danger', text: `${outOfStock.length} bahan baku stok habis: ${outOfStock.slice(0,2).map(m=>m.name).join(', ')}${outOfStock.length>2?'...':''}`, time: 'Sekarang' });
-      }
-      if (lowStock.length > 0) {
-        items.push({ id: 'low', icon: '⚠️', type: 'warning', text: `${lowStock.length} bahan baku stok menipis: ${lowStock.slice(0,2).map(m=>`${m.name} (${m.stock} ${m.unit})`).join(', ')}`, time: 'Sekarang' });
-      }
-      const discounts = await api.getDiscounts?.() || [];
-      const today = new Date().toISOString().split('T')[0];
-      const expiringSoon = discounts.filter(d => d.isActive && d.endDate >= today && Math.ceil((new Date(d.endDate) - new Date()) / 86400000) <= 3);
-      expiringSoon.forEach(d => items.push({ id: `disc-${d.id}`, icon: '🏷️', type: 'info', text: `Diskon "${d.name}" berakhir dalam ${Math.ceil((new Date(d.endDate) - new Date()) / 86400000)} hari`, time: 'Informasi' }));
-      const orders = await api.getOrders({ limit: 100 });
-      const todayOrders = orders.filter(o => o.createdAt?.startsWith(today));
-      if (todayOrders.length > 0) {
-        const revenue = todayOrders.reduce((s, o) => s + o.total, 0);
-        items.push({ id: 'today', icon: '📊', type: 'success', text: `Hari ini: ${todayOrders.length} transaksi, total Rp ${revenue.toLocaleString('id-ID')}`, time: 'Laporan Harian' });
-      }
-    } catch (e) { /* silent */ }
-    return items;
-  }
-
-  useEffect(() => {
-    build().then(setNotifs);
-    const iv = setInterval(() => build().then(setNotifs), 60000);
-    return () => clearInterval(iv);
-  }, []);
-
-  return [notifs, setNotifs];
-}
-
-export default function Topbar({ title, subtitle, onHamburger, theme, onThemeToggle, collapsed, onCollapseToggle }) {
-  const [time, setTime] = useState('');
+export default function Topbar({ title, subtitle, theme, onThemeToggle, onRequestReset }) {
+  const router = useRouter();
+  const [user, setUser] = useState(null);
+  const [dateStr, setDateStr] = useState('');
   const [showNotif, setShowNotif] = useState(false);
+  const [notifs, setNotifs] = useState([]);
   const [readCount, setReadCount] = useState(0);
+  const [activeShift, setActiveShift] = useState(null);
   const notifRef = useRef(null);
-  const [notifications, setNotifications] = useNotifications();
 
   useEffect(() => {
-    function tick() {
-      const now = new Date();
-      setTime(now.toLocaleDateString('id-ID', { weekday:'long', day:'numeric', month:'long', year:'numeric' }) + ' pukul ' + now.toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit' }));
+    const u = getUser();
+    setUser(u);
+    const now = new Date();
+    setDateStr(now.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
+
+    async function load() {
+      try {
+        const shifts = await api.getShifts();
+        setActiveShift((shifts || []).find(s => s.status === 'active') || null);
+
+        if (u?.role === 'admin') {
+          const rms = await api.getRawMaterials();
+          const list = [];
+          const oos = rms.filter(m => m.stock <= 0);
+          const low = rms.filter(m => m.stock > 0 && m.stock < m.minStock);
+          if (oos.length) list.push({ id: 'oos', text: `${oos.length} bahan baku habis`, sub: 'Klik untuk restock di Gudang' });
+          if (low.length) list.push({ id: 'low', text: `${low.length} bahan baku menipis`, sub: low.map(x => x.name).slice(0, 2).join(', ') });
+          setNotifs(list);
+        }
+      } catch {}
     }
-    tick();
-    const iv = setInterval(tick, 30000);
+    load();
+    const iv = setInterval(load, 10000);
     return () => clearInterval(iv);
   }, []);
 
   useEffect(() => {
-    function handleClick(e) { if (notifRef.current && !notifRef.current.contains(e.target)) setShowNotif(false); }
-    document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
+    function out(e) { if (notifRef.current && !notifRef.current.contains(e.target)) setShowNotif(false); }
+    document.addEventListener('mousedown', out);
+    return () => document.removeEventListener('mousedown', out);
   }, []);
 
-  useEffect(() => {
-    if (readCount > notifications.length) setReadCount(notifications.length);
-  }, [notifications]);
-
-  const unread = Math.max(0, notifications.length - readCount);
-
-  function handleBellClick() {
-    const next = !showNotif;
-    setShowNotif(next);
-    if (next) setReadCount(notifications.length);
-  }
+  const isAdmin = user?.role === 'admin';
+  const unread = Math.max(0, notifs.length - readCount);
 
   return (
-    <div className="topbar">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        {/* Hamburger — mobile */}
-        <button className="hamburger-btn" onClick={onHamburger} id="hamburger-btn" aria-label="Toggle menu">
-          <Menu size={20} />
-        </button>
-        {/* Sidebar collapse toggle — desktop */}
-        {onCollapseToggle && (
-          <button className="topbar-btn" onClick={onCollapseToggle} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} style={{ display: 'none' }} id="desktop-collapse-btn">
-            {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
-          </button>
-        )}
-        <div>
-          <div className="page-title">{title}</div>
-          <div className="breadcrumb">{subtitle}</div>
-        </div>
+    <header className="day-topbar">
+      <div>
+        <div className="day-topbar-title">{title}</div>
+        <div className="day-topbar-sub">{subtitle || dateStr}</div>
       </div>
-      <div className="topbar-right">
-        <span className="topbar-time">{time}</span>
 
-        {/* Theme Toggle */}
-        {onThemeToggle && (
-          <button className="topbar-btn" onClick={onThemeToggle} title={theme === 'dark' ? 'Light mode' : 'Dark mode'} id="theme-toggle-btn">
-            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+      <div className="day-topbar-right">
+        {activeShift && (
+          <button type="button" className="pill-chip live-green" onClick={() => router.push('/shift')} title="Buka Shift Aktif">
+            <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'currentColor' }} />
+            <span>Shift: {activeShift.cashierName?.split(' ')[0]}</span>
           </button>
         )}
 
-        <div ref={notifRef} style={{ position: 'relative' }}>
-          <button className="topbar-btn" id="notif-btn" onClick={handleBellClick} title={`${unread} notifikasi`}>
-            <Bell size={18} />
-            {unread > 0 && <span className="notif-count">{unread > 9 ? '9+' : unread}</span>}
+        {onRequestReset && (
+          <button type="button" className="pill-chip" onClick={onRequestReset} title="Reset Data Demo">
+            <RotateCcw size={13} strokeWidth={2} />
+            <span className="hide-mobile">Reset Demo</span>
           </button>
+        )}
 
-          {showNotif && (
-            <div className="notif-panel">
-              <div className="notif-header">
-                <div className="notif-header-title">🔔 Notifikasi</div>
-                <button onClick={() => setShowNotif(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}><X size={16} /></button>
-              </div>
-              {notifications.length === 0
-                ? <div className="notif-empty">✅ Semua baik-baik saja!</div>
-                : notifications.map(n => (
-                  <div key={n.id} className="notif-item">
-                    <div className="notif-icon">{n.icon}</div>
-                    <div>
-                      <div className="notif-text">{n.text}</div>
-                      <div className="notif-time">{n.time}</div>
-                    </div>
+        {onThemeToggle && (
+          <button type="button" className="icon-circle-btn" onClick={onThemeToggle} title="Ubah Tema Layar">
+            {theme === 'dark' ? <Sun size={16} strokeWidth={1.9} /> : <Moon size={16} strokeWidth={1.9} />}
+          </button>
+        )}
+
+        {isAdmin && (
+          <div ref={notifRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className="icon-circle-btn"
+              onClick={() => { setShowNotif(v => !v); setReadCount(notifs.length); }}
+              aria-label="Notifikasi Stok"
+            >
+              <Bell size={16} strokeWidth={1.9} />
+              {unread > 0 && (
+                <span style={{
+                  position: 'absolute', top: 7, right: 8, width: 8, height: 8,
+                  borderRadius: '50%', background: 'var(--accent)', border: '2px solid var(--surface)',
+                }} />
+              )}
+            </button>
+
+            {showNotif && (
+              <div className="notif-panel">
+                <div className="notif-header">
+                  <span>Peringatan Stok Gudang</span>
+                  <button className="btn-ghost btn-icon" onClick={() => setShowNotif(false)}><X size={14} /></button>
+                </div>
+                {notifs.length === 0 ? (
+                  <div className="notif-empty">Semua stok bahan baku aman</div>
+                ) : notifs.map(n => (
+                  <div key={n.id} className="notif-item" onClick={() => { setShowNotif(false); router.push('/inventori'); }}>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>{n.text}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>{n.sub}</div>
                   </div>
                 ))}
-              <div style={{ padding: '12px 20px', textAlign: 'center', fontSize: 12, color: 'var(--text-dim)', borderTop: '1px solid var(--border)' }}>
-                Diperbarui otomatis setiap menit
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
-    </div>
+    </header>
   );
 }

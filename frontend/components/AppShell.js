@@ -1,41 +1,48 @@
-'use client';
+﻿'use client';
 import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import Sidebar from './Sidebar';
+import Sidebar, { RAIL_ITEMS } from './Sidebar';
 import Topbar from './Topbar';
-import ToastContainer from './Toast';
-import { getUser } from '@/lib/api';
+import ToastContainer, { toast } from './Toast';
+import { getUser, clearSession, api } from '@/lib/api';
 import { canAccess, DEFAULT_ROUTE, ROLE_LABEL } from '@/lib/rbac';
-import { ShieldOff } from 'lucide-react';
+import {
+  ShieldOff, Home, ShoppingBag, Coffee, ReceiptText, LayoutGrid, Clock, FlaskConical, RotateCcw, X, LogOut,
+} from 'lucide-react';
 
 const PUBLIC_ROUTES = ['/login'];
 
-const PAGE_META = {
-  '/dashboard':  { title: 'Dashboard',          subtitle: 'Ringkasan performa bisnis Welasih' },
-  '/kasir':      { title: 'Kasir',              subtitle: 'Mode transaksi aktif' },
-  '/produk':     { title: 'Manajemen Produk',   subtitle: 'Kelola produk dan kategori' },
-  '/inventori':  { title: 'Inventori Bahan Baku', subtitle: 'Monitor dan kelola stok bahan baku (BOM System)' },
-  '/diskon':     { title: 'Program Diskon',     subtitle: 'Kelola promosi & diskon otomatis' },
-  '/laporan':    { title: 'Laporan & Analitik', subtitle: 'Pantau performa bisnis Anda' },
-  '/pelanggan':  { title: 'Pelanggan',          subtitle: 'Database & loyalitas pelanggan' },
-  '/karyawan':   { title: 'Karyawan',           subtitle: 'Manajemen tim Welasih' },
-  '/pengaturan': { title: 'Pengaturan',         subtitle: 'Konfigurasi bisnis' },
-  '/shift':      { title: 'Shift Kasir',        subtitle: 'Dashboard shift & kelola pengeluaran' },
-};
+function getPageMeta(pathname, enableTableNumber) {
+  const base = {
+    '/dashboard':  { title: 'Welasih Coffee Resto',    subtitle: 'Ikhtisar penjualan harian, menu populer, dan stok bahan baku' },
+    '/kasir':      { title: 'Kasir & Pesanan Baru',    subtitle: 'Pilih menu visual, kustomisasi cup, dan proses pembayaran instan' },
+    '/barista':    { title: enableTableNumber ? 'Antrean Barista & Meja' : 'Antrean Barista', subtitle: 'Status racikan minuman live dan label stiker cup' },
+    '/shift':      { title: 'Shift & Laci Kasir',      subtitle: 'Rekonsiliasi uang tunai, QRIS, dan mesin EDC' },
+    '/produk':     { title: 'Katalog Menu & BOM',      subtitle: 'Daftar produk, foto sajian, dan komposisi Harga Pokok Penjualan' },
+    '/inventori':  { title: 'Stok Bahan Baku',         subtitle: 'Pemantauan 44 bahan baku kafe dan stock opname' },
+    '/laporan':    { title: 'Riwayat & Laporan Order', subtitle: 'Jurnal transaksi selesai, void order, dan unduh CSV / PDF' },
+    '/diskon':     { title: 'Voucer & Promosi',        subtitle: 'Program diskon otomatis dan kode promo kasir' },
+    '/pelanggan':  { title: 'Member & Loyalitas',      subtitle: 'Data pelanggan tetap dan penukaran poin belanja' },
+    '/karyawan':   { title: 'Tim & Hak Akses RBAC',    subtitle: 'Pengaturan staf Admin dan Kasir' },
+    '/audit':      { title: 'Log Audit Keamanan',      subtitle: 'Verifikasi integritas rantai transaksi SHA-256' },
+    '/pengaturan': { title: 'Pengaturan Outlet',       subtitle: 'Profil kedai, pajak/markup, dan catatan kaki struk' },
+  };
+  return base[pathname] || { title: 'Welasih Coffee POS', subtitle: '' };
+}
 
 function ForbiddenPage({ role }) {
   const router = useRouter();
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '60vh', gap: 16, textAlign: 'center' }}>
-      <div style={{ width: 72, height: 72, borderRadius: '50%', background: 'rgba(220,38,38,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <ShieldOff size={36} color="var(--danger)" />
+    <div className="card" style={{ maxWidth: 420, margin: '60px auto', textAlign: 'center', padding: '36px 28px' }}>
+      <div style={{ width: 56, height: 56, borderRadius: '50%', background: 'var(--danger-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px' }}>
+        <ShieldOff size={26} color="var(--danger)" />
       </div>
-      <div style={{ fontSize: 22, fontWeight: 800 }}>Akses Ditolak</div>
-      <div style={{ fontSize: 14, color: 'var(--text-muted)', maxWidth: 340 }}>
-        Role <strong style={{ color: 'var(--text)' }}>{ROLE_LABEL[role] || role}</strong> tidak memiliki izin untuk mengakses halaman ini.
-      </div>
-      <button className="btn btn-primary" onClick={() => router.push(DEFAULT_ROUTE[role] || '/kasir')} style={{ marginTop: 8 }}>
-        Kembali ke halaman utama
+      <div style={{ fontSize: 18, fontWeight: 800, marginBottom: 6 }}>Akses Dibatasi</div>
+      <p style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: 20 }}>
+        Akun <strong>{ROLE_LABEL[role] || role}</strong> tidak memiliki izin membuka halaman manajemen ini.
+      </p>
+      <button className="btn btn-primary btn-pill" onClick={() => router.push(DEFAULT_ROUTE[role] || '/kasir')}>
+        Kembali ke Kasir
       </button>
     </div>
   );
@@ -46,79 +53,158 @@ export default function AppShell({ children }) {
   const router = useRouter();
   const [ready, setReady] = useState(false);
   const [user, setUser] = useState(null);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [theme, setTheme] = useState('light');
+  const [moreSheet, setMoreSheet] = useState(false);
+  const [resetModal, setResetModal] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [enableTableNumber, setEnableTableNumber] = useState(false);
 
-  // Initialize theme & sidebar state from localStorage
   useEffect(() => {
-    const saved = localStorage.getItem('welasih_theme') || 'light';
+    const saved = localStorage.getItem('welasih_ui_theme_v3') || 'light';
     setTheme(saved);
     document.documentElement.setAttribute('data-theme', saved);
-    const sc = localStorage.getItem('welasih_sidebar_collapsed');
-    if (sc === 'true') setSidebarCollapsed(true);
+    api.getSettings().then(s => setEnableTableNumber(!!(s && s.enableTableNumber))).catch(() => {});
   }, []);
 
   function toggleTheme() {
     const next = theme === 'light' ? 'dark' : 'light';
     setTheme(next);
-    localStorage.setItem('welasih_theme', next);
+    localStorage.setItem('welasih_ui_theme_v3', next);
     document.documentElement.setAttribute('data-theme', next);
   }
 
-  function toggleSidebarCollapse() {
-    setSidebarCollapsed(v => {
-      const next = !v;
-      localStorage.setItem('welasih_sidebar_collapsed', String(next));
-      return next;
-    });
+  async function doReset() {
+    setResetting(true);
+    await api.resetDemoData();
+    setResetModal(false);
+    toast('Data demo berhasil disegarkan', 'success');
+    window.location.reload();
   }
 
   useEffect(() => {
     const isPublic = PUBLIC_ROUTES.some(r => pathname.startsWith(r));
     const u = getUser();
-    if (!isPublic && !u) { router.replace('/login'); }
-    else if (isPublic && u && pathname === '/login') { router.replace(DEFAULT_ROUTE[u.role] || '/kasir'); }
+    if (!isPublic && !u) router.replace('/login');
+    else if (isPublic && u && pathname === '/login') router.replace(DEFAULT_ROUTE[u.role] || '/kasir');
     else { setUser(u); setReady(true); }
-  }, [pathname]);
+  }, [pathname, router]);
 
-  // Close sidebar when route changes (mobile)
-  useEffect(() => { setSidebarOpen(false); }, [pathname]);
+  useEffect(() => { setMoreSheet(false); }, [pathname]);
 
   const isPublic = PUBLIC_ROUTES.some(r => pathname.startsWith(r));
-  const meta = PAGE_META[pathname] || { title: 'Welasih POS', subtitle: '' };
-
   if (!ready) return null;
-
   if (isPublic) return <><ToastContainer />{children}</>;
 
-  const hasAccess = user ? canAccess(user.role, pathname) : false;
+  const role = user?.role;
+  const hasAccess = user ? canAccess(role, pathname) : false;
+  const meta = getPageMeta(pathname, enableTableNumber);
+
+  const mobileTabs = role === 'admin'
+    ? [
+        { icon: Home,        label: 'Home',    href: '/dashboard' },
+        { icon: ShoppingBag, label: 'Kasir',   href: '/kasir' },
+        { icon: Coffee,      label: 'Barista', href: '/barista' },
+        { icon: ReceiptText, label: 'Riwayat', href: '/laporan' },
+      ]
+    : [
+        { icon: ShoppingBag, label: 'Kasir',   href: '/kasir' },
+        { icon: Coffee,      label: 'Barista', href: '/barista' },
+        { icon: Clock,       label: 'Shift',   href: '/shift' },
+      ];
+
+  const allowedModules = RAIL_ITEMS.filter(i => !role || canAccess(role, i.href));
 
   return (
     <>
       <ToastContainer />
       <div className="app-shell">
-        {/* Sidebar Overlay for mobile */}
-        <div
-          className={`sidebar-overlay${sidebarOpen ? ' active' : ''}`}
-          onClick={() => setSidebarOpen(false)}
-        />
-        <Sidebar user={user} mobileOpen={sidebarOpen} collapsed={sidebarCollapsed} onCollapseToggle={toggleSidebarCollapse} />
+        <Sidebar user={user} />
         <div className="main-area">
           <Topbar
             title={meta.title}
             subtitle={meta.subtitle}
-            onHamburger={() => setSidebarOpen(v => !v)}
             theme={theme}
             onThemeToggle={toggleTheme}
-            collapsed={sidebarCollapsed}
-            onCollapseToggle={toggleSidebarCollapse}
+            onRequestReset={() => setResetModal(true)}
           />
-          <main className="page-content">
-            {hasAccess ? children : <ForbiddenPage role={user?.role} />}
+          <main className={`page-content${pathname === '/kasir' ? ' pos-page-content' : ''}`}>
+            {hasAccess ? children : <ForbiddenPage role={role} />}
           </main>
+
+          {/* Fummo Mobile Bottom Navigation Bar */}
+          <nav className="fummo-bottom-dock no-print" aria-label="Navigasi Mobile">
+            {mobileTabs.map(t => {
+              const Icon = t.icon;
+              const active = pathname === t.href || pathname.startsWith(t.href + '/');
+              return (
+                <button key={t.href} type="button" className={`fummo-dock-btn${active ? ' active' : ''}`} onClick={() => router.push(t.href)}>
+                  <Icon size={20} strokeWidth={active ? 2.3 : 1.8} />
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+            <button type="button" className={`fummo-dock-btn${moreSheet ? ' active' : ''}`} onClick={() => setMoreSheet(true)}>
+              <LayoutGrid size={20} strokeWidth={1.8} />
+              <span>Menu Lain</span>
+            </button>
+          </nav>
         </div>
       </div>
+
+      {moreSheet && (
+        <div className="mobile-rail-drawer" onClick={() => setMoreSheet(false)}>
+          <div className="mobile-rail-sheet" onClick={e => e.stopPropagation()}>
+            {allowedModules.map(m => {
+              const Icon = m.icon;
+              const active = pathname === m.href;
+              return (
+                <button
+                  key={m.href}
+                  type="button"
+                  className={`rail-item${active ? ' active' : ''}`}
+                  style={{ width: '100%' }}
+                  onClick={() => router.push(m.href)}
+                >
+                  <Icon size={20} />
+                  <span className="rail-item-label">{m.label}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              className="rail-item"
+              style={{ width: '100%', color: 'var(--danger)' }}
+              onClick={() => { clearSession(); router.push('/login'); }}
+            >
+              <LogOut size={20} />
+              <span className="rail-item-label">Keluar</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {resetModal && (
+        <div className="modal-overlay" onClick={() => !resetting && setResetModal(false)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 400 }}>
+            <div className="modal-header">
+              <div className="modal-title">Segarkan Data Demo</div>
+              <button className="modal-close" onClick={() => setResetModal(false)}><X size={15} /></button>
+            </div>
+            <div className="modal-body">
+              <p style={{ fontSize: 13.5, color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                Kembalikan seluruh histori transaksi 14 hari, stok bahan baku BOM, dan antrean barista ke kondisi awal demo Welasih Coffee?
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary btn-pill" onClick={() => setResetModal(false)}>Batal</button>
+              <button className="btn btn-primary btn-pill" onClick={doReset} disabled={resetting}>
+                <RotateCcw size={14} className={resetting ? 'spin' : ''} />
+                {resetting ? 'Memuat...' : 'Ya, Segarkan'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

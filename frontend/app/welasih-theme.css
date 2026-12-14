@@ -1,0 +1,185 @@
+:root,
+[data-theme="light"] {
+  --bg: #f4ede2;
+  --surface: #fffdf9;
+  --surface-subtle: #eee5d7;
+  --surface-elevated: #fffaf2;
+  --border: #e1d4c2;
+  --border-strong: #cbb9a1;
+  --text: #231710;
+  --text-muted: #615043;
+  --text-dim: #816e5f;
+  --accent: #b84a14;
+  --accent-hover: #9c3d0e;
+  --accent-subtle: #f8e6d5;
+  --accent-border: #e2b48f;
+  --accent-ink: #ffffff;
+  --roast: #3b2314;
+  --success: #1b6d4c;
+  --success-bg: #e5f3ec;
+  --warning: #9c5909;
+  --warning-bg: #fbf0dc;
+  --danger: #b42318;
+  --danger-bg: #fdece9;
+  --danger-border: #efc0b7;
+  --shadow-soft: 0 12px 28px rgba(59, 35, 20, 0.08);
+  --shadow-card: 0 22px 54px rgba(59, 35, 20, 0.14);
+}
+
+[data-theme="dark"] {
+  --bg: #14100d;
+  --surface: #1d1713;
+  --surface-subtle: #261e18;
+  --surface-elevated: #2b221b;
+  --border: #382c23;
+  --border-strong: #4d3d31;
+  --text: #f3eae0;
+  --text-muted: #b7a594;
+  --text-dim: #8e7d6e;
+  --accent: #d27337;
+  --accent-hover: #df8348;
+  --accent-subtle: rgba(210, 115, 55, 0.16);
+  --accent-border: rgba(210, 115, 55, 0.42);
+  --accent-ink: #1b120c;
+  --roast: #3b2314;
+  --success: #52b78a;
+  --success-bg: rgba(82, 183, 138, 0.15);
+  --warning: #e0a64b;
+  --warning-bg: rgba(224, 166, 75, 0.15);
+  --danger: #ea7c6e;
+  --danger-bg: rgba(234, 124, 110, 0.16);
+  --danger-border: rgba(234, 124, 110, 0.36);
+  --shadow-soft: 0 12px 28px rgba(0, 0, 0, 0.32);
+  --shadow-card: 0 24px 56px rgba(0, 0, 0, 0.48);
+}
+
+html,
+body {
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+.enozom-search-box input {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.enozom-search-box input::placeholder {
+  color: var(--text-dim);
+}
+
+.enozom-search-box input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-subtle);
+}
+
+.enozom-cat-pill,
+.pill-chip {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.enozom-cat-pill:hover,
+.pill-chip:hover {
+  border-color: var(--accent-border);
+  color: var(--text);
+}
+
+.enozom-cat-pill.active,
+.pill-chip.live-orange {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.tave-order-panel {
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  color: var(--text);
+}
+
+.tave-order-head {
+  border-bottom: 1px dashed var(--border-strong);
+}
+
+.tave-order-foot {
+  border-top: 1px dashed var(--border-strong);
+  background: var(--surface);
+}
+
+.tave-mode-pills,
+.seg-tabs {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.tave-mode-btn,
+.seg-tab {
+  color: var(--text-muted);
+}
+
+.tave-mode-btn.active,
+.seg-tab.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn-secondary {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background: var(--surface-elevated);
+}
+
+.card,
+.modal,
+.kds-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.modal-header,
+.modal-footer {
+  border-color: var(--border);
+}
+
+.form-control {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.form-control:focus {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+@media print {
+  .modal-header,
+  .modal-footer,
+  .modal-close {
+    display: none !important;
+  }
+  .modal {
+    box-shadow: none !important;
+    border: none !important;
+  }
+}

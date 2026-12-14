@@ -1,10 +1,12 @@
 {
-  "name": "moka-pos-backend",
+  "name": "welasih-pos-api",
   "version": "1.0.0",
+  "description": "Welasih Coffee POS API",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test": "node --test tests/**/*.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

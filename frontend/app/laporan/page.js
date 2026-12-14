@@ -1,214 +1,267 @@
-'use client';
-import { useState, useEffect } from 'react';
-import { api, formatCurrency, formatDate, formatDateShort } from '@/lib/api';
-import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend } from 'chart.js';
-import { Bar } from 'react-chartjs-2';
-import { TrendingUp, ShoppingBag, CreditCard, Download, Printer, Calendar } from 'lucide-react';
+﻿'use client';
+import { useEffect, useState, useMemo } from 'react';
+import { api, formatCurrency, formatNumber, formatDate, getUser } from '@/lib/api';
+import { toast } from '@/components/Toast';
+import { Download, Printer, Ban, X, TrendingUp, TrendingDown, BarChart2, Search, Eye } from 'lucide-react';
 
-ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend);
-
-const chartOptions = {
-  responsive: true, maintainAspectRatio: false,
-  plugins: { legend: { display: false } },
-  scales: {
-    x: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#A8876C', font: { size: 11 } } },
-    y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#A8876C', font: { size: 11 }, callback: v => 'Rp ' + (v / 1000) + 'k' } },
-  },
-};
-
-function exportCSV(orders) {
-  const headers = ['No. Struk', 'Waktu', 'Kasir', 'Pelanggan', 'Items', 'Diskon Produk', 'Tukar Poin', 'Pajak', 'Metode Bayar', 'Total'];
-  const rows = orders.map(o => [
-    o.receiptNo,
-    new Date(o.createdAt).toLocaleString('id-ID'),
-    o.cashierName || '',
-    o.customerName || 'Non-member',
-    o.items.map(i => `${i.name} x${i.qty}`).join('; '),
-    o.itemDiscount || o.discount || 0,
-    o.pointsRedeemed ? `${o.pointsRedeemed} poin (-Rp ${(o.pointsRedeemed * 1000).toLocaleString('id-ID')})` : '',
-    o.tax,
-    o.paymentMethod,
-    o.total,
-  ]);
-  const csv = [headers, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
-  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+function downloadCsv(rows, filename) {
+  const header = ['Order ID', 'Waktu', 'Kasir', 'Pelanggan', 'Tipe', 'Metode Bayar', 'Subtotal', 'Diskon', 'Total Bersih', 'HPP', 'Laba Kotor', 'Status'];
+  const lines = [header.join(',')];
+  rows.forEach(o => {
+    const laba = o.total - (o.totalHpp || 0);
+    lines.push([
+      o.id,
+      new Date(o.createdAt).toLocaleString('id-ID'),
+      o.cashierName || '-',
+      o.customerName || o.guestName || 'Walk-in',
+      o.orderType || 'Dine-in',
+      o.paymentMethod,
+      o.subtotal,
+      o.discount || 0,
+      o.total,
+      Math.round(o.totalHpp || 0),
+      Math.round(laba),
+      o.status,
+    ].map(v => `"${String(v).replace(/"/g, '""')}"`).join(','));
+  });
+  const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = url;
-  a.download = `laporan-welasih-${new Date().toISOString().split('T')[0]}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
+  a.href = url; a.download = filename; a.click();
   URL.revokeObjectURL(url);
 }
 
 export default function LaporanPage() {
-  const [summary, setSummary] = useState(null);
-  const [daily, setDaily] = useState([]);
+  const [user, setUser] = useState(null);
   const [orders, setOrders] = useState([]);
-  const [period, setPeriod] = useState(7);
+  const [loading, setLoading] = useState(true);
+  const [filterStatus, setFilterStatus] = useState('all');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
-  const [filterMode, setFilterMode] = useState('period'); // 'period' | 'custom'
+  const [search, setSearch] = useState('');
+  const [inspectOrder, setInspectOrder] = useState(null);
+  const [voidModal, setVoidModal] = useState(null);
+  const [voidReason, setVoidReason] = useState('');
 
-  async function load() {
-    const [s, d, o] = await Promise.all([api.getSummary(), api.getDailyReport(period), api.getOrders({ limit: 200 })]);
-    setSummary(s); setDaily(d); setOrders(o);
-  }
-  useEffect(() => { load(); }, [period]);
+  useEffect(() => {
+    setUser(getUser());
+    api.getOrders().then(o => { setOrders(o); setLoading(false); }).catch(() => setLoading(false));
+  }, []);
 
-  // Filter orders for custom date or period
-  const filteredOrders = orders.filter(o => {
-    if (filterMode === 'custom' && dateFrom && dateTo) {
-      const d = o.createdAt.split('T')[0];
-      return d >= dateFrom && d <= dateTo;
+  const filtered = useMemo(() => orders.filter(o => {
+    if (filterStatus !== 'all' && o.status !== filterStatus) return false;
+    const d = o.createdAt.split('T')[0];
+    if (dateFrom && d < dateFrom) return false;
+    if (dateTo && d > dateTo) return false;
+    if (search && !(`${o.id} ${o.customerName || ''} ${o.guestName || ''} ${o.cashierName || ''}`.toLowerCase().includes(search.toLowerCase()))) return false;
+    return true;
+  }), [orders, filterStatus, dateFrom, dateTo, search]);
+
+  const completed = filtered.filter(o => o.status === 'completed');
+  const totalOmzet = completed.reduce((s, o) => s + o.total, 0);
+  const totalHpp   = completed.reduce((s, o) => s + (o.totalHpp || 0), 0);
+  const labaKotor  = totalOmzet - totalHpp;
+  const margin     = totalOmzet ? Math.round((labaKotor / totalOmzet) * 100) : 0;
+
+  async function doVoid() {
+    if (!voidReason.trim()) { toast('Alasan void wajib diisi', 'error'); return; }
+    try {
+      await api.voidOrder(voidModal.id, voidReason.trim(), user?.username || 'admin');
+      toast(`Order ${voidModal.id} berhasil divoid & stok BOM dikembalikan`, 'success');
+      setVoidModal(null); setInspectOrder(null); setVoidReason('');
+      setOrders(await api.getOrders());
+    } catch (e) {
+      toast(e.message || 'Gagal void order', 'error');
     }
-    const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - period);
-    return new Date(o.createdAt) >= cutoff;
-  });
+  }
 
-  const periodRevenue = filteredOrders.reduce((s, o) => s + o.total, 0);
-  const periodTx = filteredOrders.length;
-  const avgPerTx = periodTx ? Math.round(periodRevenue / periodTx) : 0;
-
-  const revenueChartData = {
-    labels: daily.map(d => d.label),
-    datasets: [{ label: 'Pendapatan', data: daily.map(d => d.revenue), backgroundColor: 'rgba(160,82,45,0.65)', borderColor: 'var(--primary)', borderWidth: 2, borderRadius: 6 }]
-  };
-  const txChartData = {
-    labels: daily.map(d => d.label),
-    datasets: [{ label: 'Transaksi', data: daily.map(d => d.transactions), backgroundColor: 'rgba(201,136,46,0.65)', borderColor: 'var(--accent)', borderWidth: 2, borderRadius: 6 }]
-  };
+  if (loading) return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 300 }}>
+      <div className="spin" style={{ width: 26, height: 26, border: '3px solid var(--border)', borderTopColor: 'var(--accent)', borderRadius: '50%' }} />
+    </div>
+  );
 
   return (
     <div>
-      {/* Controls */}
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 20 }}>
-        <div className="filter-tabs">
-          <button className={`filter-tab${filterMode === 'period' ? ' active' : ''}`} onClick={() => setFilterMode('period')}>Periode</button>
-          <button className={`filter-tab${filterMode === 'custom' ? ' active' : ''}`} onClick={() => setFilterMode('custom')}><Calendar size={14} /> Pilih Tanggal</button>
+      <div className="stats-grid no-print">
+        <div className="stat-card">
+          <div className="stat-icon accent"><TrendingUp size={18} /></div>
+          <div className="stat-value">{formatCurrency(totalOmzet)}</div>
+          <div className="stat-label">Omzet Bersih ({completed.length} Order)</div>
         </div>
+        <div className="stat-card">
+          <div className="stat-icon warning"><TrendingDown size={18} /></div>
+          <div className="stat-value" style={{ color: 'var(--warning)' }}>{formatCurrency(Math.round(totalHpp))}</div>
+          <div className="stat-label">Total Modal HPP</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-icon success"><BarChart2 size={18} /></div>
+          <div className="stat-value" style={{ color: 'var(--success)' }}>{formatCurrency(Math.round(labaKotor))}</div>
+          <div className="stat-label">Laba Kotor</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-icon info"><BarChart2 size={18} /></div>
+          <div className="stat-value" style={{ color: 'var(--success)' }}>{margin}%</div>
+          <div className="stat-label">Gross Margin</div>
+        </div>
+      </div>
 
-        {filterMode === 'period' && (
-          <div className="filter-tabs">
-            {[[7,'7 Hari'],[14,'14 Hari'],[30,'30 Hari']].map(([d,l]) => (
-              <button key={d} className={`filter-tab${period === d ? ' active' : ''}`} onClick={() => setPeriod(d)}>{l}</button>
+      <div className="filter-bar no-print" style={{ justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flex: 1 }}>
+          <div className="seg-tabs">
+            {[['all', 'Semua'], ['completed', 'Selesai'], ['voided', 'Void']].map(([k, lbl]) => (
+              <button key={k} className={`seg-tab${filterStatus === k ? ' active' : ''}`} onClick={() => setFilterStatus(k)}>{lbl}</button>
             ))}
           </div>
-        )}
-
-        {filterMode === 'custom' && (
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-            <input className="form-control" type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} style={{ width: 160 }} />
-            <span style={{ color: 'var(--text-muted)' }}>→</span>
-            <input className="form-control" type="date" value={dateTo} min={dateFrom} onChange={e => setDateTo(e.target.value)} style={{ width: 160 }} />
+          <input type="date" className="form-control" style={{ width: 148, height: 38 }} value={dateFrom} onChange={e => setDateFrom(e.target.value)} />
+          <input type="date" className="form-control" style={{ width: 148, height: 38 }} value={dateTo} onChange={e => setDateTo(e.target.value)} />
+          <div style={{ position: 'relative', flex: 1, minWidth: 180 }}>
+            <Search size={14} style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-dim)' }} />
+            <input className="form-control" style={{ paddingLeft: 34, height: 38 }} placeholder="Cari ID order, pelanggan, atau kasir..." value={search} onChange={e => setSearch(e.target.value)} />
           </div>
-        )}
-
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: 10 }} className="no-print">
-          <button className="btn btn-secondary btn-sm" onClick={() => exportCSV(filteredOrders)}><Download size={14} /> Export CSV</button>
-          <button className="btn btn-amber btn-sm" onClick={() => window.print()}><Printer size={14} /> Cetak PDF</button>
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="btn btn-secondary btn-sm btn-pill" onClick={() => downloadCsv(filtered, 'welasih-laporan.csv')}>
+            <Download size={14} /> Unduh CSV
+          </button>
+          <button className="btn btn-secondary btn-sm btn-pill" onClick={() => window.print()}>
+            <Printer size={14} /> Cetak / PDF
+          </button>
         </div>
       </div>
 
-      {/* Stats */}
-      <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(3,1fr)' }}>
-        <div className="stat-card brown">
-          <div className="stat-icon brown"><TrendingUp size={20} /></div>
-          <div className="stat-value">{formatCurrency(periodRevenue)}</div>
-          <div className="stat-label">Total Pendapatan</div>
-        </div>
-        <div className="stat-card amber">
-          <div className="stat-icon amber"><ShoppingBag size={20} /></div>
-          <div className="stat-value">{periodTx}</div>
-          <div className="stat-label">Total Transaksi</div>
-        </div>
-        <div className="stat-card green">
-          <div className="stat-icon green"><CreditCard size={20} /></div>
-          <div className="stat-value">{formatCurrency(avgPerTx)}</div>
-          <div className="stat-label">Rata-rata / Transaksi</div>
-        </div>
-      </div>
-
-      {/* Charts */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, marginBottom: 20 }}>
-        <div className="card">
-          <div className="card-header"><div className="card-title">Pendapatan Harian</div></div>
-          <div className="chart-wrap"><Bar data={revenueChartData} options={chartOptions} /></div>
-        </div>
-        <div className="card">
-          <div className="card-header"><div className="card-title">Jumlah Transaksi</div></div>
-          <div className="chart-wrap"><Bar data={txChartData} options={{ ...chartOptions, scales: { ...chartOptions.scales, y: { ...chartOptions.scales.y, ticks: { color: '#A8876C', font: { size: 11 } } } } }} /></div>
-        </div>
-      </div>
-
-      {/* Top Products + Payment Breakdown */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, marginBottom: 20 }}>
-        <div className="card">
-          <div className="card-title" style={{ marginBottom: 16 }}>Produk Terlaris</div>
-          {(summary?.topProducts || []).map((p, i) => (
-            <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
-              <div style={{ width: 28, height: 28, borderRadius: 6, background: 'var(--primary-light)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 13, flexShrink: 0 }}>{i + 1}</div>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>{p.name}</div>
-                <div style={{ height: 4, borderRadius: 2, background: 'var(--surface)', marginTop: 4 }}>
-                  <div style={{ height: '100%', borderRadius: 2, background: 'var(--primary)', width: `${Math.min(100, (p.qty / (summary?.topProducts[0]?.qty || 1)) * 100)}%` }} />
-                </div>
-              </div>
-              <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                <div style={{ fontSize: 13, fontWeight: 700 }}>{formatCurrency(p.revenue)}</div>
-                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{p.qty} terjual</div>
-              </div>
-            </div>
-          ))}
-        </div>
-        <div className="card">
-          <div className="card-title" style={{ marginBottom: 16 }}>Metode Pembayaran</div>
-          {Object.entries(summary?.paymentBreakdown || {}).map(([method, amount]) => (
-            <div key={method} style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16 }}>
-              <div style={{ fontSize: 28 }}>{method === 'Tunai' ? '💵' : method === 'Kartu' ? '💳' : '📱'}</div>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>{method}</div>
-                <div style={{ height: 6, borderRadius: 3, background: 'var(--surface)' }}>
-                  <div style={{ height: '100%', borderRadius: 3, background: method === 'Tunai' ? 'var(--success)' : method === 'Kartu' ? 'var(--primary)' : 'var(--accent)', width: `${Math.min(100, (amount / (summary?.totalRevenue || 1)) * 100)}%` }} />
-                </div>
-              </div>
-              <div style={{ fontWeight: 700, flexShrink: 0, fontSize: 14 }}>{formatCurrency(amount)}</div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Transactions Table */}
-      <div className="card">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-          <div className="card-title">Detail Transaksi ({filteredOrders.length})</div>
-          {filterMode === 'custom' && dateFrom && dateTo && (
-            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{formatDateShort(dateFrom)} — {formatDateShort(dateTo)}</div>
-          )}
-        </div>
+      <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>No. Struk</th><th>Waktu</th><th>Kasir</th><th>Items</th><th>Diskon</th><th>Pajak</th><th>Metode</th><th>Total</th></tr></thead>
+            <thead>
+              <tr>
+                <th>Order ID</th><th>Waktu</th><th>Pelanggan</th><th>Tipe</th><th>Pembayaran</th>
+                <th className="num">Total</th><th className="num">HPP</th><th className="num">Laba Kotor</th>
+                <th>Status</th><th className="no-print">Detail</th>
+              </tr>
+            </thead>
             <tbody>
-              {filteredOrders.length === 0
-                ? <tr><td colSpan={8} style={{ textAlign: 'center', padding: 40, color: 'var(--text-dim)' }}>Tidak ada transaksi di periode ini</td></tr>
-                : filteredOrders.map(o => (
-                  <tr key={o.id}>
-                    <td><span style={{ fontFamily: 'monospace', color: 'var(--primary)', fontSize: 13 }}>{o.receiptNo}</span></td>
-                    <td style={{ fontSize: 13 }}>{formatDate(o.createdAt)}</td>
-                    <td><span className="badge badge-info">{o.cashierName}</span></td>
-                    <td style={{ fontSize: 12, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.items.map(i => `${i.name} x${i.qty}`).join(', ')}</td>
-                    <td style={{ color: 'var(--success)' }}>{(o.discount || 0) > 0 ? `-${formatCurrency(o.discount)}` : '—'}</td>
-                    <td>{formatCurrency(o.tax)}</td>
-                    <td><span className={`badge ${o.paymentMethod === 'Tunai' ? 'badge-success' : o.paymentMethod === 'QRIS' ? 'badge-amber' : 'badge-primary'}`}>{o.paymentMethod}</span></td>
-                    <td><strong>{formatCurrency(o.total)}</strong></td>
+              {filtered.slice(0, 100).map(o => {
+                const laba = o.total - (o.totalHpp || 0);
+                return (
+                  <tr key={o.id} onClick={() => setInspectOrder(o)} style={{ cursor: 'pointer' }}>
+                    <td className="tabular" style={{ fontWeight: 800 }}>{o.id}</td>
+                    <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{formatDate(o.createdAt)}</td>
+                    <td style={{ fontWeight: 600 }}>{o.customerName || o.guestName || 'Walk-in'}</td>
+                    <td><span className="badge badge-muted">{o.orderType}</span></td>
+                    <td><span className="badge badge-accent">{o.paymentMethod}</span></td>
+                    <td className="num" style={{ fontWeight: 800 }}>{formatCurrency(o.total)}</td>
+                    <td className="num" style={{ color: 'var(--warning)' }}>{formatCurrency(Math.round(o.totalHpp || 0))}</td>
+                    <td className="num" style={{ color: 'var(--success)', fontWeight: 700 }}>{formatCurrency(Math.round(laba))}</td>
+                    <td>
+                      <span className={`badge ${o.status === 'completed' ? 'badge-success' : 'badge-danger'}`}>
+                        {o.status === 'completed' ? 'Selesai' : 'Void'}
+                      </span>
+                    </td>
+                    <td className="no-print" onClick={e => e.stopPropagation()}>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button className="btn btn-secondary btn-xs btn-pill" onClick={() => setInspectOrder(o)}><Eye size={12} /> Detail</button>
+                        {o.status === 'completed' && (
+                          <button className="btn btn-danger btn-xs btn-pill" onClick={() => setVoidModal(o)}><Ban size={12} /> Void</button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
-                ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
       </div>
+
+      {/* Centered Order Detail Inspector Modal */}
+      {inspectOrder && (
+        <div className="modal-overlay" onClick={() => setInspectOrder(null)}>
+          <div className="modal modal-md" onClick={e => e.stopPropagation()} style={{ maxWidth: 460 }}>
+            <div className="modal-header">
+              <div>
+                <div className="modal-title">Rincian Transaksi {inspectOrder.id}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  {formatDate(inspectOrder.createdAt)} · Kasir: {inspectOrder.cashierName}
+                </div>
+              </div>
+              <button className="modal-close" onClick={() => setInspectOrder(null)}><X size={15} /></button>
+            </div>
+            <div className="modal-body">
+              <div style={{ background: 'var(--surface-subtle)', borderRadius: 16, padding: 16, fontSize: 12.5 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Pelanggan</span>
+                  <strong>{inspectOrder.customerName || inspectOrder.guestName || 'Walk-in'} ({inspectOrder.orderType})</strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Metode Bayar</span>
+                  <strong>{inspectOrder.paymentMethod}{inspectOrder.edcBank ? ` (${inspectOrder.edcBank})` : ''}</strong>
+                </div>
+                <div className="sticker-line" />
+                {(inspectOrder.items || []).map((it, idx) => (
+                  <div key={idx} style={{ padding: '6px 0' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                      <span>{it.qty}x {it.name}{it.variant ? ` (${it.variant})` : ''}</span>
+                      <span className="tabular">{formatCurrency(it.subtotal)}</span>
+                    </div>
+                    {it.mods?.length > 0 && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>+ {it.mods.join(', ')}</div>}
+                    {it.note && <div style={{ fontSize: 11, color: 'var(--accent)' }}>Catatan: {it.note}</div>}
+                  </div>
+                ))}
+                <div className="sticker-line" />
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                  <span>Modal HPP Resep</span>
+                  <span className="tabular" style={{ color: 'var(--warning)', fontWeight: 700 }}>{formatCurrency(Math.round(inspectOrder.totalHpp || 0))}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, fontSize: 15, marginTop: 6 }}>
+                  <span>Total Bayar</span>
+                  <span className="tabular" style={{ color: 'var(--accent)' }}>{formatCurrency(inspectOrder.total)}</span>
+                </div>
+                {inspectOrder.voidReason && (
+                  <div style={{ marginTop: 10, padding: 10, borderRadius: 10, background: 'var(--danger-bg)', color: 'var(--danger)', fontWeight: 700 }}>
+                    Dibatalkan (Void): {inspectOrder.voidReason}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+              {inspectOrder.status === 'completed' ? (
+                <button className="btn btn-danger btn-pill btn-sm" onClick={() => setVoidModal(inspectOrder)}>
+                  <Ban size={13} /> Void Transaksi
+                </button>
+              ) : <span />}
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn btn-secondary btn-pill btn-sm" onClick={() => window.print()}><Printer size={13} /> Cetak</button>
+                <button className="btn btn-primary btn-pill btn-sm" onClick={() => setInspectOrder(null)}>Tutup</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {voidModal && (
+        <div className="modal-overlay modal-confirm-layer" onClick={() => setVoidModal(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 420 }}>
+            <div className="modal-header">
+              <div className="modal-title">Otorisasi Void {voidModal.id}</div>
+              <button className="modal-close" onClick={() => setVoidModal(null)}><X size={15} /></button>
+            </div>
+            <div className="modal-body">
+              <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12, lineHeight: 1.55 }}>
+                Membatalkan transaksi <strong>{formatCurrency(voidModal.total)}</strong> akan mengembalikan stok bahan baku BOM, menarik tiket dari Barista KDS, dan mencatat hash di Audit Log.
+              </p>
+              <label className="form-label">Alasan Void *</label>
+              <textarea className="form-control" value={voidReason} onChange={e => setVoidReason(e.target.value)} placeholder="Contoh: Salah input varian / permintaan batal pelanggan..." autoFocus />
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary btn-pill" onClick={() => setVoidModal(null)}>Batal</button>
+              <button className="btn btn-danger btn-pill" onClick={doVoid} disabled={!voidReason.trim()}>
+                <Ban size={14} /> Konfirmasi Void
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

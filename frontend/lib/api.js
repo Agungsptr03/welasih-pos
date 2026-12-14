@@ -1,8 +1,4 @@
-/**
- * Welasih Cafe — API Compatibility Layer (Offline)
- * All calls now read/write from the local store instead of Express backend.
- */
-import {
+﻿import {
   initStore,
   productsStore,
   rawMaterialsStore,
@@ -12,66 +8,234 @@ import {
   discountsStore,
   settingsStore,
   reportsStore,
+  shiftsStore,
+  auditLogsStore,
+  stockMutationsStore,
+  heldOrdersStore,
+  baristaQueueStore,
   loginOffline,
+  resetDemoData,
+  computeHpp,
+  getMaxCraftableQty,
+  POINTS_VALUE,
+  POINTS_RATE,
 } from '@/lib/store';
 
-// Initialize the store on first import (client-side only)
-if (typeof window !== 'undefined') {
-  initStore();
+const API_URL = process.env.NEXT_PUBLIC_API_URL || '';
+let apiOnline = false;
+let apiChecked = false;
+
+async function probeApi() {
+  if (!API_URL || apiChecked) return apiOnline;
+  apiChecked = true;
+  try {
+    const res = await fetch(`${API_URL}/api/health`, { signal: AbortSignal.timeout(2000) });
+    apiOnline = res.ok;
+  } catch { apiOnline = false; }
+  return apiOnline;
 }
 
-// ─── SYNCHRONOUS WRAPPERS (return Promises to match original API shape) ────────
+if (typeof window !== 'undefined') {
+  initStore();
+  probeApi();
+}
+
+function getToken() {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem('pos_token');
+}
+
+async function apiFetch(path, options = {}) {
+  const res = await fetch(`${API_URL}${path}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+      ...options.headers,
+    },
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    const err = new Error(body.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return res.json();
+}
+
+export function isApiConnected() { return API_URL && apiOnline; }
+
+async function remoteOrLocal(remoteFn, localFn) {
+  if (await probeApi()) {
+    try { return await remoteFn(); } catch (err) {
+      if (err && err.status) throw err;
+      return await localFn();
+    }
+  }
+  return localFn();
+}
+
 export const api = {
-  // Auth
-  login: async (data) => loginOffline(data.username, data.password),
-  logout: async () => { /* no-op offline */ },
+  login: async (data) => {
+    if (await probeApi()) {
+      try {
+        const res = await apiFetch('/api/auth/login', { method: 'POST', body: JSON.stringify(data) });
+        return res;
+      } catch { /* fall through to offline */ }
+    }
+    return loginOffline(data.username, data.password);
+  },
+  logout: async () => { /* no-op in demo mode */ },
 
-  // Products
-  getProducts: async (params = {}) => productsStore.getAll(params),
-  getCategories: async () => productsStore.getCategories(),
-  createProduct: async (data) => productsStore.add(data),
-  updateProduct: async (id, data) => productsStore.update(id, data),
-  deleteProduct: async (id) => productsStore.delete(id),
+  getProducts: async (params = {}) => remoteOrLocal(
+    () => apiFetch('/api/products'),
+    () => productsStore.getAll(params)
+  ),
+  getCategories: async () => remoteOrLocal(
+    () => apiFetch('/api/products/categories'),
+    () => productsStore.getCategories()
+  ),
+  createProduct: async (data) => remoteOrLocal(
+    () => apiFetch('/api/products', { method: 'POST', body: JSON.stringify(data) }),
+    () => productsStore.add(data)
+  ),
+  updateProduct: async (id, data) => remoteOrLocal(
+    () => apiFetch(`/api/products/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    () => productsStore.update(id, data)
+  ),
+  deleteProduct: async (id) => remoteOrLocal(
+    () => apiFetch(`/api/products/${id}`, { method: 'DELETE' }),
+    () => productsStore.delete(id)
+  ),
 
-  // Orders
-  getOrders: async (params = {}) => ordersStore.getAll(params),
-  createOrder: async (data) => ordersStore.create(data),
+  getOrders: async (params = {}) => remoteOrLocal(
+    () => apiFetch('/api/orders'),
+    () => ordersStore.getAll(params)
+  ),
+  createOrder: async (data) => remoteOrLocal(
+    () => apiFetch('/api/orders', { method: 'POST', body: JSON.stringify(data) }),
+    () => ordersStore.create(data)
+  ),
+  voidOrder: async (id, reason, actor) => remoteOrLocal(
+    () => apiFetch(`/api/orders/${id}/void`, { method: 'POST', body: JSON.stringify({ reason }) }),
+    () => ordersStore.void(id, reason, actor)
+  ),
 
-  // Customers
-  getCustomers: async () => customersStore.getAll(),
-  createCustomer: async (data) => customersStore.add(data),
-  updateCustomer: async (id, data) => customersStore.update(id, data),
-  deleteCustomer: async (id) => customersStore.delete(id),
+  getCustomers: async () => remoteOrLocal(
+    () => apiFetch('/api/customers'),
+    () => customersStore.getAll()
+  ),
+  createCustomer: async (data) => remoteOrLocal(
+    () => apiFetch('/api/customers', { method: 'POST', body: JSON.stringify(data) }),
+    () => customersStore.add(data)
+  ),
+  updateCustomer: async (id, data) => remoteOrLocal(
+    () => apiFetch(`/api/customers/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    () => customersStore.update(id, data)
+  ),
+  deleteCustomer: async (id) => remoteOrLocal(
+    () => apiFetch(`/api/customers/${id}`, { method: 'DELETE' }),
+    () => customersStore.delete(id)
+  ),
 
-  // Employees
-  getEmployees: async () => employeesStore.getAll(),
-  createEmployee: async (data) => employeesStore.add(data),
-  updateEmployee: async (id, data) => employeesStore.update(id, data),
-  deleteEmployee: async (id) => employeesStore.delete(id),
+  getEmployees: async () => remoteOrLocal(
+    () => apiFetch('/api/employees'),
+    () => employeesStore.getAll()
+  ),
+  createEmployee: async (data) => remoteOrLocal(
+    () => apiFetch('/api/employees', { method: 'POST', body: JSON.stringify(data) }),
+    () => employeesStore.add(data)
+  ),
+  updateEmployee: async (id, data) => remoteOrLocal(
+    () => apiFetch(`/api/employees/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    () => employeesStore.update(id, data)
+  ),
+  deleteEmployee: async (id) => remoteOrLocal(
+    () => apiFetch(`/api/employees/${id}`, { method: 'DELETE' }),
+    () => employeesStore.delete(id)
+  ),
 
-  // Discounts
-  getDiscounts: async () => discountsStore.getAll(),
-  getActiveDiscounts: async () => discountsStore.getActive(),
-  createDiscount: async (data) => discountsStore.add(data),
-  updateDiscount: async (id, data) => discountsStore.update(id, data),
-  deleteDiscount: async (id) => discountsStore.delete(id),
+  getDiscounts: async () => remoteOrLocal(
+    () => apiFetch('/api/discounts'),
+    () => discountsStore.getAll()
+  ),
+  getActiveDiscounts: async () => remoteOrLocal(
+    () => apiFetch('/api/discounts/active'),
+    () => discountsStore.getActive()
+  ),
+  createDiscount: async (data) => remoteOrLocal(
+    () => apiFetch('/api/discounts', { method: 'POST', body: JSON.stringify(data) }),
+    () => discountsStore.add(data)
+  ),
+  updateDiscount: async (id, data) => remoteOrLocal(
+    () => apiFetch(`/api/discounts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    () => discountsStore.update(id, data)
+  ),
+  deleteDiscount: async (id) => remoteOrLocal(
+    () => apiFetch(`/api/discounts/${id}`, { method: 'DELETE' }),
+    () => discountsStore.delete(id)
+  ),
 
-  // Reports & Settings
-  getSummary: async () => reportsStore.getSummary(),
-  getDailyReport: async (days = 7) => reportsStore.getDailyReport(days),
-  getSettings: async () => settingsStore.get(),
-  updateSettings: async (data) => settingsStore.update(data),
+  getSummary: async () => remoteOrLocal(
+    () => apiFetch('/api/reports/summary'),
+    () => reportsStore.getSummary()
+  ),
+  getDailyReport: async (days = 7) => remoteOrLocal(
+    () => apiFetch(`/api/reports/daily?days=${days}`),
+    () => reportsStore.getDailyReport(days)
+  ),
 
-  // Raw Materials (NEW — used by inventori page)
-  getRawMaterials: async () => rawMaterialsStore.getAll(),
-  updateRawMaterial: async (id, data) => rawMaterialsStore.update(id, data),
+  getSettings: async () => remoteOrLocal(
+    () => apiFetch('/api/settings'),
+    () => settingsStore.get()
+  ),
+  updateSettings: async (data) => remoteOrLocal(
+    () => apiFetch('/api/settings', { method: 'PUT', body: JSON.stringify(data) }),
+    () => settingsStore.update(data)
+  ),
+
+  getRawMaterials: async () => remoteOrLocal(
+    () => apiFetch('/api/raw-materials'),
+    () => rawMaterialsStore.getAll()
+  ),
+  updateRawMaterial: async (id, data) => remoteOrLocal(
+    () => apiFetch(`/api/raw-materials/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    () => rawMaterialsStore.update(id, data)
+  ),
   addRawMaterial: async (data) => rawMaterialsStore.add(data),
   deleteRawMaterial: async (id) => rawMaterialsStore.delete(id),
+
+  getShifts: async () => shiftsStore.getAll(),
+  getActiveShift: async () => shiftsStore.getActive(),
+  openShift: async (data) => shiftsStore.open(data),
+  closeShift: async (id, data) => shiftsStore.close(id, data),
+
+  getAuditLogs: async () => remoteOrLocal(
+    () => apiFetch('/api/audit-logs'),
+    () => auditLogsStore.getAll()
+  ),
+  getStockMutations: async () => stockMutationsStore.getAll(),
+  addStockMutation: async (data) => stockMutationsStore.add(data),
+
+  getHeldOrders: async () => heldOrdersStore.getAll(),
+  saveHeldOrders: async (held) => heldOrdersStore.save(held),
+
+  getBaristaQueue: async () => baristaQueueStore.getAll(),
+  getBaristaActive: async () => baristaQueueStore.getActive(),
+  advanceBaristaTicket: async (ticketId, stage) => baristaQueueStore.advance(ticketId, stage),
+  updateOrderTable: async (orderId, newTableTag) => ordersStore.updateTable(orderId, newTableTag),
+
+  resetDemoData: async () => { await resetDemoData(); return { success: true }; },
 };
 
-// ─── UTILITIES ────────────────────────────────────────────────────────────────
+export { computeHpp, getMaxCraftableQty, POINTS_VALUE, POINTS_RATE };
+
 export function formatCurrency(amount) {
-  return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(amount);
+  return 'Rp ' + new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(amount || 0);
+}
+
+export function formatNumber(amount) {
+  return new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(amount || 0);
 }
 
 export function formatDate(dt) {
@@ -97,11 +261,12 @@ export function clearSession() {
   localStorage.removeItem('pos_token');
 }
 
-export const CATEGORY_EMOJI = {
-  'Signature': '✨',
-  'Kopi': '☕',
-  'Non-Kopi': '🍵',
-  'Snack': '🍿',
-  'Makanan': '🍽️',
-  'Tambahan': '➕',
+export const CATEGORY_LABEL = {
+  'Signature': 'Signature',
+  'Kopi': 'Kopi',
+  'Non-Kopi': 'Non-Kopi',
+  'Makanan': 'Makanan',
+  'Snack': 'Snack',
+  'Tambahan': 'Tambahan',
 };
+
