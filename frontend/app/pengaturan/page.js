@@ -12,6 +12,8 @@ export default function PengaturanPage() {
     api.getSettings().then(data => {
       setSettings({
         takeawayPackagingFee: 2000,
+        staffMealQuotaPerShift: 1,
+        calibrationLimitPerShift: 3,
         ...(data || {}),
       });
     });
@@ -28,9 +30,14 @@ export default function PengaturanPage() {
       const safeFee = Number.isFinite(rawFee)
         ? Math.max(0, Math.min(100000, Math.round(rawFee)))
         : 2000;
+      const safeMealQuota = Math.max(1, Math.min(5, parseInt(settings.staffMealQuotaPerShift, 10) || 1));
+      const safeCalLimit = Math.max(1, Math.min(10, parseInt(settings.calibrationLimitPerShift, 10) || 3));
+
       const payload = {
         ...settings,
         takeawayPackagingFee: safeFee,
+        staffMealQuotaPerShift: safeMealQuota,
+        calibrationLimitPerShift: safeCalLimit,
       };
       await api.updateSettings(payload);
       setSettings(payload);
@@ -56,10 +63,10 @@ export default function PengaturanPage() {
       <div className="card">
         <div className="card-header">
           <div>
-            <div className="card-title">Identitas Outlet & Loyalitas</div>
+            <div className="card-title">Identitas Outlet &amp; Kebijakan Operasional</div>
             <div className="card-subtitle">Perubahan langsung tampil pada pratinjau struk di sebelah kanan</div>
           </div>
-          <button className="btn btn-primary btn-pill btn-sm" onClick={save} disabled={saving}>
+          <button type="button" className="btn btn-primary btn-pill btn-sm" onClick={save} disabled={saving}>
             <Save size={14} /> {saving ? 'Menyimpan...' : 'Simpan Perubahan'}
           </button>
         </div>
@@ -105,6 +112,38 @@ export default function PengaturanPage() {
             Dihitung per satuan item Takeaway (minuman Bar maupun makanan Kitchen). Isi 0 untuk menonaktifkan.
           </div>
         </div>
+
+        <div className="grid-2">
+          <div className="form-group">
+            <label className="form-label">Kuota Jatah Staf (per Staf / Shift)</label>
+            <input
+              className="form-control tabular"
+              type="number"
+              min={1}
+              max={5}
+              value={settings.staffMealQuotaPerShift ?? 1}
+              onChange={e => set('staffMealQuotaPerShift', Math.max(1, Math.min(5, parseInt(e.target.value, 10) || 1)))}
+            />
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
+              Kasir dikunci otomatis sesuai batas ini.
+            </div>
+          </div>
+          <div className="form-group">
+            <label className="form-label">Batas Wajar Kalibrasi (per Shift)</label>
+            <input
+              className="form-control tabular"
+              type="number"
+              min={1}
+              max={10}
+              value={settings.calibrationLimitPerShift ?? 3}
+              onChange={e => set('calibrationLimitPerShift', Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 3)))}
+            />
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
+              Di atas batas ini otomatis ditandai Anomali.
+            </div>
+          </div>
+        </div>
+
         <div className="form-group" style={{ marginBottom: 0 }}>
           <label className="form-label">Catatan Kaki Struk (Receipt Footer)</label>
           <textarea className="form-control" value={settings.receiptFooter || ''} onChange={e => set('receiptFooter', e.target.value)} />
@@ -147,7 +186,6 @@ export default function PengaturanPage() {
         </div>
       </div>
 
-      {/* Live 58mm Thermal Receipt Preview */}
       <div className="card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
         <div style={{ width: '100%', marginBottom: 12 }}>
           <div className="card-title">Pratinjau Kertas Struk Thermal (58mm)</div>

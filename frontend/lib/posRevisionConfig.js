@@ -7,8 +7,16 @@ export const DEFAULT_STORE_POS_PREFS = {
   takeawayPackagingFee: 2000,
 };
 
-export function isDrinkCategory(category) {
-  return DRINK_CATEGORIES.includes(String(category || '').trim());
+export function isDrinkCategory(category, categoryList = null) {
+  const clean = String(category || '').trim();
+  if (!clean) return false;
+  if (Array.isArray(categoryList) && categoryList.length > 0) {
+    const matched = categoryList.find(
+      (c) => String(c?.name || '').trim().toLowerCase() === clean.toLowerCase()
+    );
+    if (matched) return matched.station === 'bar';
+  }
+  return DRINK_CATEGORIES.some((d) => d.toLowerCase() === clean.toLowerCase());
 }
 
 export function normalizePackagingFee(rawValue, fallback = DEFAULT_STORE_POS_PREFS.takeawayPackagingFee) {
@@ -19,8 +27,8 @@ export function normalizePackagingFee(rawValue, fallback = DEFAULT_STORE_POS_PRE
   return Math.round(num);
 }
 
-export function getCupSizeOptions(product) {
-  if (!product || !isDrinkCategory(product.category)) {
+export function getCupSizeOptions(product, categoryList = null) {
+  if (!product || !isDrinkCategory(product.category, categoryList)) {
     return [];
   }
   const rawDelta = Number(product.bigSizePriceDelta);

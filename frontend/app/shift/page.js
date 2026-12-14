@@ -1,10 +1,11 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { api, formatCurrency, formatNumber, formatDate, getUser } from '@/lib/api';
 import { formatRupiah } from '@/lib/posRevisionConfig';
 import { toast } from '@/components/Toast';
 import craft from '@/components/welasihCraft.module.css';
-import { Clock, CheckCircle2, X, PauseCircle } from 'lucide-react';
+import { Clock, CheckCircle2, X, PauseCircle, CupSoda } from 'lucide-react';
 
 function parseRupiah(val) {
   return Number(String(val || '').replace(/\D/g, '')) || 0;
@@ -28,26 +29,15 @@ function computeShiftTotals(shift, orders) {
     o.createdAt >= shift.startTime &&
     (!shift.endTime || o.createdAt <= shift.endTime)
   );
-  const cashTotal = shiftOrders.reduce((s, o) => {
-    if (o.paymentMethod === 'Tunai') return s + o.total;
-    if (o.paymentMethod === 'Tunai+QRIS' || o.paymentMethod === 'Tunai+EDC') return s + (o.cashAmount || 0);
-    return s;
-  }, 0);
-  const qrisTotal = shiftOrders.reduce((s, o) => {
-    if (o.paymentMethod === 'QRIS') return s + o.total;
-    if (o.paymentMethod === 'Tunai+QRIS') return s + (o.qrisAmount || 0);
-    return s;
-  }, 0);
-  const edcTotal = shiftOrders.reduce((s, o) => {
-    if (o.paymentMethod === 'EDC') return s + o.total;
-    if (o.paymentMethod === 'Tunai+EDC') return s + (o.total - (o.cashAmount || 0));
-    return s;
-  }, 0);
+  const cashTotal = shiftOrders.reduce((s, o) => (o.paymentMethod === 'Tunai' ? s + o.total : s), 0);
+  const qrisTotal = shiftOrders.reduce((s, o) => (o.paymentMethod === 'QRIS' ? s + o.total : s), 0);
+  const edcTotal  = shiftOrders.reduce((s, o) => (o.paymentMethod === 'EDC' ? s + o.total : s), 0);
   const expectedCash = (shift.openingCash || 0) + cashTotal;
   return { shiftOrders, cashTotal, qrisTotal, edcTotal, expectedCash };
 }
 
 export default function ShiftPage() {
+  const router = useRouter();
   const [, setUser] = useState(null);
   const [shifts, setShifts] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -103,7 +93,7 @@ export default function ShiftPage() {
           <div>
             <div className={craft.shiftBanner}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <div className="stat-icon success" style={{ width: 38, height: 38 }}>
+                <div className="stat-icon success" style={{ width: 38, height: 38, marginBottom: 0 }}>
                   <Clock size={18} strokeWidth={1.75} />
                 </div>
                 <div>
@@ -114,13 +104,22 @@ export default function ShiftPage() {
                 </div>
                 <span className="badge badge-success" style={{ marginLeft: 6 }}>Aktif</span>
               </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-pill btn-sm"
-                onClick={() => setCloseModal(true)}
-              >
-                <CheckCircle2 size={14} strokeWidth={1.75} /> Tutup Shift
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-pill btn-sm"
+                  onClick={() => router.push('/internal')}
+                >
+                  <CupSoda size={14} strokeWidth={1.75} /> Pemakaian Internal
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-pill btn-sm"
+                  onClick={() => setCloseModal(true)}
+                >
+                  <CheckCircle2 size={14} strokeWidth={1.75} /> Tutup Shift
+                </button>
+              </div>
             </div>
 
             <div className={craft.shiftKpiGrid}>

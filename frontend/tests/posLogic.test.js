@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CALIBRATION_PRESETS,
   computeHpp,
+  computeRecipeCost,
   computeOrderDiscount,
+  evaluateInternalUsagePolicy,
+  verifyStaffClockIn,
   getMaxCraftableQty,
   redeemLoyaltyPoints,
   expectedDrawerCash,
@@ -11,7 +15,11 @@ import {
   sha256Hex,
   applyCustomizationsToRecipe,
 } from '../lib/posLogic.js';
-import { resolveReceiptBreakdown } from '../lib/orderRouting.js';
+import {
+  getTicketSlaMeta,
+  resolveReceiptBreakdown,
+  sortGroupedTicketsByPriority,
+} from '../lib/orderRouting.js';
 
 test('HPP with realistic gram-based costs lands 26-36% COGS range', () => {
   const materials = [
@@ -67,36 +75,20 @@ test('loyalty redemption is capped and points earned use net paid total', () => 
   assert.equal(result.netTotal, 0);
 });
 
-test('Tunai only contributes full order to drawer', () => {
+test('Tunai only contributes completed cash orders to drawer', () => {
   const orders = [
     { paymentMethod: 'Tunai', total: 25000, status: 'completed' },
     { paymentMethod: 'QRIS',  total: 40000, status: 'completed' },
     { paymentMethod: 'EDC',   total: 30000, status: 'completed' },
     { paymentMethod: 'Tunai', total: 10000, status: 'voided' },
   ];
-  assert.equal(expectedDrawerCash(orders), 25000);
+  assert.equal(expectedDrawerCash(orders, 300000), 325000);
 });
 
-test('split Tunai+QRIS contributes only cashAmount to drawer', () => {
+test('QRIS and EDC orders contribute zero cash to drawer', () => {
   const orders = [
-    { paymentMethod: 'Tunai',      total: 25000, status: 'completed' },
-    { paymentMethod: 'Tunai+QRIS', total: 50000, cashAmount: 20000, status: 'completed' },
-    { paymentMethod: 'QRIS',       total: 40000, status: 'completed' },
-  ];
-  assert.equal(expectedDrawerCash(orders), 45000);
-});
-
-test('split Tunai+EDC contributes only cashAmount to drawer', () => {
-  const orders = [
-    { paymentMethod: 'Tunai+EDC', total: 60000, cashAmount: 30000, status: 'completed' },
-    { paymentMethod: 'EDC',       total: 40000, status: 'completed' },
-  ];
-  assert.equal(expectedDrawerCash(orders), 30000);
-});
-
-test('EDC-only order contributes zero cash to drawer', () => {
-  const orders = [
-    { paymentMethod: 'EDC', total: 50000, cashAmount: 0, status: 'completed' },
+    { paymentMethod: 'QRIS', total: 40000, status: 'completed' },
+    { paymentMethod: 'EDC',  total: 50000, status: 'completed' },
   ];
   assert.equal(expectedDrawerCash(orders), 0);
 });
@@ -117,8 +109,8 @@ test('BOM swap: oat milk replaces regular milk in recipe', () => {
     { rawMaterialId: 'rm-001', qty: 18 },
   ];
   const result = applyCustomizationsToRecipe(recipe, { oatMilk: true });
-  assert.ok(result.some(r => r.rawMaterialId === 'rm-044'), 'Should have oat milk rm-044');
-  assert.ok(!result.some(r => r.rawMaterialId === 'rm-003'), 'Should not have rm-003');
+  assert.ok(result.some(r => r.rawMaterialId === 'rm-044'));
+  assert.ok(!result.some(r => r.rawMaterialId === 'rm-003'));
 });
 
 test('BOM swap: Less Sugar 50% halves syrup qty', () => {
@@ -127,8 +119,7 @@ test('BOM swap: Less Sugar 50% halves syrup qty', () => {
     { rawMaterialId: 'rm-001', qty: 18 },
   ];
   const result = applyCustomizationsToRecipe(recipe, { sugarScale: 0.5 });
-  const syrup = result.find(r => r.rawMaterialId === 'rm-006');
-  assert.equal(syrup.qty, 10);
+  assert.equal(result.find(r => r.rawMaterialId === 'rm-006').qty, 10);
 });
 
 test('BOM swap: No Sugar 0% zeros out syrup qty', () => {
@@ -138,7 +129,7 @@ test('BOM swap: No Sugar 0% zeros out syrup qty', () => {
   ];
   const result = applyCustomizationsToRecipe(recipe, { sugarScale: 0 });
   const syrup = result.find(r => r.rawMaterialId === 'rm-006');
-  assert.ok(!syrup || syrup.qty === 0, 'Sugar qty should be 0 or removed');
+  assert.ok(!syrup || syrup.qty === 0);
 });
 
 test('BOM swap: Extra shot adds 7g to existing espresso', () => {
@@ -147,8 +138,7 @@ test('BOM swap: Extra shot adds 7g to existing espresso', () => {
     { rawMaterialId: 'rm-004', qty: 150 },
   ];
   const result = applyCustomizationsToRecipe(recipe, { extraShot: true });
-  const coffee = result.find(r => r.rawMaterialId === 'rm-001');
-  assert.equal(coffee.qty, 25);
+  assert.equal(result.find(r => r.rawMaterialId === 'rm-001').qty, 25);
 });
 
 test('BOM scale: Big Size recipeMultiplier scales ingredients and HPP', () => {
@@ -166,7 +156,7 @@ test('BOM scale: Big Size recipeMultiplier scales ingredients and HPP', () => {
   };
   const regularHpp = computeHpp(product, null, materials);
   const bigHpp = computeHpp(product, null, materials, { recipeMultiplier: 1.35 });
-  assert.ok(bigHpp > regularHpp, 'Big Size HPP should exceed Regular HPP');
+  assert.ok(bigHpp > regularHpp);
   const scaled = applyCustomizationsToRecipe(product.recipe, { recipeMultiplier: 1.35 });
   assert.equal(scaled.find(r => r.rawMaterialId === 'rm-001').qty, 24);
   assert.equal(scaled.find(r => r.rawMaterialId === 'rm-004').qty, 162);
@@ -205,6 +195,67 @@ test('resolveReceiptBreakdown computes net finalTotal accurately with promo disc
   assert.equal(b.changeDue, 18000);
 });
 
+test('KDS SLA thresholds differentiate Bar (5/15m) vs Kitchen (10/20m) and sort by priority', () => {
+  const now = Date.now();
+  assert.equal(getTicketSlaMeta(new Date(now - 4 * 60000).toISOString(), 'bar', now).level, 'ok');
+  assert.equal(getTicketSlaMeta(new Date(now - 8 * 60000).toISOString(), 'bar', now).level, 'warn');
+  assert.equal(getTicketSlaMeta(new Date(now - 16 * 60000).toISOString(), 'bar', now).level, 'over');
+
+  assert.equal(getTicketSlaMeta(new Date(now - 8 * 60000).toISOString(), 'kitchen', now).level, 'ok');
+  assert.equal(getTicketSlaMeta(new Date(now - 15 * 60000).toISOString(), 'kitchen', now).level, 'warn');
+  assert.equal(getTicketSlaMeta(new Date(now - 22 * 60000).toISOString(), 'kitchen', now).level, 'over');
+
+  const sorted = sortGroupedTicketsByPriority([
+    { id: 'green-bar', station: 'bar', stage: 'Menunggu', paidAt: new Date(now - 2 * 60000).toISOString() },
+    { id: 'red-bar', station: 'bar', stage: 'Menunggu', paidAt: new Date(now - 18 * 60000).toISOString() },
+    { id: 'yellow-bar', station: 'bar', stage: 'Diracik', paidAt: new Date(now - 9 * 60000).toISOString() },
+  ], now);
+  assert.deepEqual(sorted.map(x => x.id), ['red-bar', 'yellow-bar', 'green-bar']);
+});
+
+test('internal usage policy enforces staff meal quota, flags excess calibrations, and ignores voided records', () => {
+  const existing = [
+    { shiftId: 'shift-1', type: 'staff_meal', employeeId: 'emp-002', status: 'active' },
+    { shiftId: 'shift-1', type: 'staff_meal', employeeId: 'emp-004', status: 'voided' },
+    { shiftId: 'shift-1', type: 'calibration', employeeId: 'emp-002', status: 'active' },
+    { shiftId: 'shift-1', type: 'calibration', employeeId: 'emp-002', status: 'active' },
+    { shiftId: 'shift-1', type: 'calibration', employeeId: 'emp-002', status: 'active' },
+    { shiftId: 'shift-1', type: 'calibration', employeeId: 'emp-002', status: 'voided' },
+  ];
+
+  const secondMealSameEmp = evaluateInternalUsagePolicy({
+    type: 'staff_meal', shiftId: 'shift-1', employeeId: 'emp-002', existingUsages: existing, staffMealQuota: 1,
+  });
+  assert.equal(secondMealSameEmp.allowed, false);
+
+  const voidedMealEmpRestored = evaluateInternalUsagePolicy({
+    type: 'staff_meal', shiftId: 'shift-1', employeeId: 'emp-004', existingUsages: existing, staffMealQuota: 1,
+  });
+  assert.equal(voidedMealEmpRestored.allowed, true);
+
+  const fourthCalibration = evaluateInternalUsagePolicy({
+    type: 'calibration', shiftId: 'shift-1', employeeId: 'emp-002', existingUsages: existing, calibrationWarnLimit: 3,
+  });
+  assert.equal(fourthCalibration.allowed, true);
+  assert.equal(fourthCalibration.flagged, true);
+
+  const whitePreset = CALIBRATION_PRESETS.find(p => p.id === 'white_fresh');
+  const materials = [
+    { id: 'rm-001', costPerUnit: 300 },
+    { id: 'rm-003', costPerUnit: 20 },
+  ];
+  assert.equal(computeRecipeCost(whitePreset.recipe, materials), 7800);
+});
+
+test('verifyStaffClockIn validates personal PIN and prevents duplicate clock-in', () => {
+  const emp = { id: 'emp-004', name: 'Bagas Pratama', pin: '4444', status: 'active' };
+
+  assert.equal(verifyStaffClockIn({ employee: emp, pin: '1234', dutyEmployeeIds: ['emp-002'] }).ok, false);
+  assert.equal(verifyStaffClockIn({ employee: emp, pin: '44', dutyEmployeeIds: ['emp-002'] }).ok, false);
+  assert.equal(verifyStaffClockIn({ employee: emp, pin: '4444', dutyEmployeeIds: ['emp-002', 'emp-004'] }).ok, false);
+  assert.equal(verifyStaffClockIn({ employee: emp, pin: '4444', dutyEmployeeIds: ['emp-002'] }).ok, true);
+});
+
 test('computeHpp respects oatMilk customization and updates cost', () => {
   const materials = [
     { id: 'rm-003', stock: 1000, costPerUnit: 20 },
@@ -225,7 +276,7 @@ test('computeHpp respects oatMilk customization and updates cost', () => {
   const oatMilkCost     = 150 * 22;
   assert.ok(hppRegular > 0);
   assert.ok(hppOat > 0);
-  assert.ok(Math.abs((hppOat - hppRegular) - (oatMilkCost - regularMilkCost)) < 1, 'Cost diff should equal oat vs regular milk delta');
+  assert.ok(Math.abs((hppOat - hppRegular) - (oatMilkCost - regularMilkCost)) < 1);
 });
 
 test('SHA-256 hash chain verification passes on valid chain', async () => {

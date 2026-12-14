@@ -1,5 +1,5 @@
 ﻿'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Sidebar, { RAIL_ITEMS } from './Sidebar';
 import Topbar from './Topbar';
@@ -7,7 +7,7 @@ import ToastContainer, { toast } from './Toast';
 import { getUser, clearSession, api } from '@/lib/api';
 import { canAccess, DEFAULT_ROUTE, ROLE_LABEL } from '@/lib/rbac';
 import {
-  ShieldOff, Home, ShoppingBag, Coffee, ReceiptText, LayoutGrid, Clock, FlaskConical, RotateCcw, X, LogOut,
+  ShieldOff, Home, ShoppingBag, Coffee, CupSoda, ReceiptText, LayoutGrid, Clock, RotateCcw, X, LogOut,
 } from 'lucide-react';
 
 const PUBLIC_ROUTES = ['/login'];
@@ -16,16 +16,17 @@ function getPageMeta(pathname, enableTableNumber) {
   const base = {
     '/dashboard':  { title: 'Welasih Coffee Resto',    subtitle: 'Ikhtisar penjualan harian, menu populer, dan stok bahan baku' },
     '/kasir':      { title: 'Kasir & Pesanan Baru',    subtitle: 'Pilih menu visual, kustomisasi cup, dan proses pembayaran instan' },
-    '/barista':    { title: enableTableNumber ? 'Antrean Barista & Meja' : 'Antrean Barista', subtitle: 'Status racikan minuman live dan label stiker cup' },
+    '/barista':    { title: enableTableNumber ? 'Antrian Live & Meja' : 'Antrian Live', subtitle: 'Pantauan antrian Bar & Dapur dengan prioritas waktu tunggu' },
     '/shift':      { title: 'Shift & Laci Kasir',      subtitle: 'Rekonsiliasi uang tunai, QRIS, dan mesin EDC' },
-    '/produk':     { title: 'Katalog Menu & BOM',      subtitle: 'Daftar produk, foto sajian, dan komposisi Harga Pokok Penjualan' },
+    '/internal':   { title: 'Pemakaian Internal',      subtitle: 'Jatah staf (Staff Meal) & kalibrasi espresso dengan kontrol kuota dan BOM' },
+    '/produk':     { title: 'Katalog Menu & BOM',      subtitle: 'Daftar produk, kategori, foto sajian, dan komposisi Harga Pokok Penjualan' },
     '/inventori':  { title: 'Stok Bahan Baku',         subtitle: 'Pemantauan 44 bahan baku kafe dan stock opname' },
-    '/laporan':    { title: 'Riwayat & Laporan Order', subtitle: 'Jurnal transaksi selesai, void order, dan unduh CSV / PDF' },
+    '/laporan':    { title: 'Riwayat & Laporan Order', subtitle: 'Jurnal transaksi selesai, void order, dan unduh CSV / cetak laporan PDF' },
     '/diskon':     { title: 'Voucer & Promosi',        subtitle: 'Program diskon otomatis dan kode promo kasir' },
     '/pelanggan':  { title: 'Member & Loyalitas',      subtitle: 'Data pelanggan tetap dan penukaran poin belanja' },
     '/karyawan':   { title: 'Tim & Hak Akses RBAC',    subtitle: 'Pengaturan staf Admin dan Kasir' },
     '/audit':      { title: 'Log Audit Keamanan',      subtitle: 'Verifikasi integritas rantai transaksi SHA-256' },
-    '/pengaturan': { title: 'Pengaturan Outlet',       subtitle: 'Profil kedai, pajak/markup, dan catatan kaki struk' },
+    '/pengaturan': { title: 'Pengaturan Outlet',       subtitle: 'Profil kedai, kemasan takeaway, dan catatan kaki struk' },
   };
   return base[pathname] || { title: 'Welasih Coffee POS', subtitle: '' };
 }
@@ -58,19 +59,33 @@ export default function AppShell({ children }) {
   const [resetModal, setResetModal] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [enableTableNumber, setEnableTableNumber] = useState(false);
+  const themeTimerRef = useRef(null);
 
   useEffect(() => {
     const saved = localStorage.getItem('welasih_ui_theme_v3') || 'light';
     setTheme(saved);
     document.documentElement.setAttribute('data-theme', saved);
-    api.getSettings().then(s => setEnableTableNumber(!!(s && s.enableTableNumber))).catch(() => {});
+    return () => {
+      if (themeTimerRef.current) clearTimeout(themeTimerRef.current);
+    };
   }, []);
+
+  useEffect(() => {
+    api.getSettings().then(s => setEnableTableNumber(!!(s && s.enableTableNumber))).catch(() => {});
+  }, [pathname]);
 
   function toggleTheme() {
     const next = theme === 'light' ? 'dark' : 'light';
+    const root = document.documentElement;
+    root.classList.add('theme-transitioning');
     setTheme(next);
     localStorage.setItem('welasih_ui_theme_v3', next);
-    document.documentElement.setAttribute('data-theme', next);
+    root.setAttribute('data-theme', next);
+
+    if (themeTimerRef.current) clearTimeout(themeTimerRef.current);
+    themeTimerRef.current = setTimeout(() => {
+      root.classList.remove('theme-transitioning');
+    }, 450);
   }
 
   async function doReset() {
@@ -103,13 +118,14 @@ export default function AppShell({ children }) {
     ? [
         { icon: Home,        label: 'Home',    href: '/dashboard' },
         { icon: ShoppingBag, label: 'Kasir',   href: '/kasir' },
-        { icon: Coffee,      label: 'Barista', href: '/barista' },
+        { icon: Coffee,      label: 'Antrian', href: '/barista' },
         { icon: ReceiptText, label: 'Riwayat', href: '/laporan' },
       ]
     : [
-        { icon: ShoppingBag, label: 'Kasir',   href: '/kasir' },
-        { icon: Coffee,      label: 'Barista', href: '/barista' },
-        { icon: Clock,       label: 'Shift',   href: '/shift' },
+        { icon: ShoppingBag, label: 'Kasir',    href: '/kasir' },
+        { icon: Coffee,      label: 'Antrian',  href: '/barista' },
+        { icon: Clock,       label: 'Shift',    href: '/shift' },
+        { icon: CupSoda,     label: 'Internal', href: '/internal' },
       ];
 
   const allowedModules = RAIL_ITEMS.filter(i => !role || canAccess(role, i.href));
@@ -131,7 +147,6 @@ export default function AppShell({ children }) {
             {hasAccess ? children : <ForbiddenPage role={role} />}
           </main>
 
-          {/* Fummo Mobile Bottom Navigation Bar */}
           <nav className="fummo-bottom-dock no-print" aria-label="Navigasi Mobile">
             {mobileTabs.map(t => {
               const Icon = t.icon;
@@ -192,7 +207,7 @@ export default function AppShell({ children }) {
             </div>
             <div className="modal-body">
               <p style={{ fontSize: 13.5, color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                Kembalikan seluruh histori transaksi 14 hari, stok bahan baku BOM, dan antrean barista ke kondisi awal demo Welasih Coffee?
+                Kembalikan seluruh histori transaksi, stok bahan baku BOM, kategori, dan antrian ke kondisi awal demo Welasih Coffee?
               </p>
             </div>
             <div className="modal-footer">

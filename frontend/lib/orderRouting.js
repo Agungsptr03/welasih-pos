@@ -10,6 +10,41 @@ const DRINK_NAME_PATTERN =
 const KITCHEN_NAME_PATTERN =
   /\b(croissant|bagel|fries|kentang|pancake|waffle|donat|donut|pudding|puding|spaghetti|pasta|aglio|rice|bowl|nasi|mie|roti|toast|sandwich|cake|kue|burger|pastry|snack|pie|brownie|cookie|dimsum|pisang|cireng|sosis)\b/i;
 
+export const SLA_THRESHOLDS_SEC = {
+  bar: { greenMax: 5 * 60, yellowMax: 15 * 60 },
+  kitchen: { greenMax: 10 * 60, yellowMax: 20 * 60 },
+};
+
+export function getTicketElapsedSeconds(paidAt, nowMs = Date.now()) {
+  const ts = new Date(paidAt).getTime();
+  if (!Number.isFinite(ts)) return 0;
+  const diff = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  return diff > 3600 ? (diff % 1200) + 45 : diff;
+}
+
+export function getTicketSlaMeta(paidAt, station = 'bar', nowMs = Date.now()) {
+  const secs = getTicketElapsedSeconds(paidAt, nowMs);
+  const limits = station === 'kitchen' ? SLA_THRESHOLDS_SEC.kitchen : SLA_THRESHOLDS_SEC.bar;
+  if (secs <= limits.greenMax) {
+    return { secs, level: 'ok', rank: 2, label: 'Aman' };
+  }
+  if (secs <= limits.yellowMax) {
+    return { secs, level: 'warn', rank: 1, label: 'Perlu Perhatian' };
+  }
+  return { secs, level: 'over', rank: 0, label: 'Mendesak' };
+}
+
+export function sortGroupedTicketsByPriority(groups, nowMs = Date.now()) {
+  return [...(groups || [])].sort((a, b) => {
+    if (a.stage === 'Selesai' && b.stage !== 'Selesai') return 1;
+    if (a.stage !== 'Selesai' && b.stage === 'Selesai') return -1;
+    const slaA = getTicketSlaMeta(a.paidAt, a.station, nowMs);
+    const slaB = getTicketSlaMeta(b.paidAt, b.station, nowMs);
+    if (slaA.rank !== slaB.rank) return slaA.rank - slaB.rank;
+    return slaB.secs - slaA.secs;
+  });
+}
+
 function stripVariantSuffix(name) {
   return String(name || '')
     .replace(/\s*\((ice|hot|iced|dingin|panas)\)\s*/gi, '')
@@ -43,7 +78,7 @@ function findProductForItem(item, productLookup) {
   return null;
 }
 
-export function getItemStation(item, productLookup = null) {
+export function getItemStation(item, productLookup = null, categoryList = null) {
   const explicit = String(item?.station || '').trim().toLowerCase();
   if (explicit === 'bar' || explicit === 'kitchen') {
     return explicit;
@@ -51,7 +86,15 @@ export function getItemStation(item, productLookup = null) {
 
   const directCat = String(item?.category || item?.productCategory || '').trim();
   if (directCat) {
-    if (isDrinkCategory(directCat)) return 'bar';
+    if (Array.isArray(categoryList) && categoryList.length > 0) {
+      const catEntry = categoryList.find(
+        (c) => String(c?.name || '').trim().toLowerCase() === directCat.toLowerCase()
+      );
+      if (catEntry?.station === 'bar' || catEntry?.station === 'kitchen') {
+        return catEntry.station;
+      }
+    }
+    if (isDrinkCategory(directCat, categoryList)) return 'bar';
     if (/makanan|snack|food|pastry|bakery|croissant|cake|dessert|kitchen/i.test(directCat)) {
       return 'kitchen';
     }
@@ -59,7 +102,7 @@ export function getItemStation(item, productLookup = null) {
 
   const matchedProduct = findProductForItem(item, productLookup);
   if (matchedProduct?.category) {
-    return isDrinkCategory(matchedProduct.category) ? 'bar' : 'kitchen';
+    return isDrinkCategory(matchedProduct.category, categoryList) ? 'bar' : 'kitchen';
   }
 
   const rawName = String(item?.name || item?.itemName || '').trim();
@@ -79,19 +122,19 @@ export function getItemStation(item, productLookup = null) {
   return 'kitchen';
 }
 
-export function splitOrderByStation(order, productLookup = null) {
+export function splitOrderByStation(order, productLookup = null, categoryList = null) {
   const items = Array.isArray(order?.items) ? order.items : [];
   const barItems = [];
   const kitchenItems = [];
   items.forEach((item) => {
-    if (getItemStation(item, productLookup) === 'bar') barItems.push(item);
+    if (getItemStation(item, productLookup, categoryList) === 'bar') barItems.push(item);
     else kitchenItems.push(item);
   });
   return { barItems, kitchenItems };
 }
 
-export function expandCupStickers(order, productLookup = null) {
-  const { barItems } = splitOrderByStation(order, productLookup);
+export function expandCupStickers(order, productLookup = null, categoryList = null) {
+  const { barItems } = splitOrderByStation(order, productLookup, categoryList);
   const flat = [];
   barItems.forEach((item) => {
     const qty = Math.max(1, Number(item.qty) || 1);
@@ -112,7 +155,8 @@ export function calculateTakeawayFee(
   items,
   orderType,
   feePerItem = DEFAULT_STORE_POS_PREFS.takeawayPackagingFee,
-  productLookup = null
+  productLookup = null,
+  categoryList = null
 ) {
   const unitFee = normalizePackagingFee(feePerItem);
   let barQty = 0;
@@ -122,7 +166,7 @@ export function calculateTakeawayFee(
     const mode = String(item.fulfillmentType || orderType || 'Dine-in').toLowerCase();
     if (!mode.includes('take')) return;
     const qty = Math.max(1, Number(item.qty) || 1);
-    if (getItemStation(item, productLookup) === 'bar') barQty += qty;
+    if (getItemStation(item, productLookup, categoryList) === 'bar') barQty += qty;
     else kitchenQty += qty;
   });
 
@@ -225,7 +269,7 @@ export function resolveReceiptBreakdown(order) {
   };
 }
 
-export function groupQueueTicketsByStation(queue, products = []) {
+export function groupQueueTicketsByStation(queue, products = [], categoryList = null) {
   const productLookup = buildProductLookup(products);
   const groups = new Map();
 
@@ -235,7 +279,8 @@ export function groupQueueTicketsByStation(queue, products = []) {
     const resolvedCategory = ticket.category || ticket.productCategory || matched?.category || '';
     const station = getItemStation(
       { ...ticket, category: resolvedCategory },
-      productLookup
+      productLookup,
+      categoryList
     );
     const key = `${rawOrderId}__${station}`;
 
@@ -643,6 +688,349 @@ export function printKitchenTicket(order) {
     <div class="sep"></div>
     ${lines}
     <div class="sep"></div>
+  </div>
+</body></html>`);
+}
+
+export function printSalesReport({
+  orders = [],
+  internalUsages = [],
+  filters = {},
+  settings = {},
+  printedBy = 'Admin',
+}) {
+  const businessName = settings?.businessName || 'Welasih Coffee';
+  const address = settings?.address || 'Jl. Raya Welasih No. 12, Sidoarjo, Jawa Timur';
+  const phone = settings?.phone || '-';
+  const completed = orders.filter((o) => o.status === 'completed');
+  const voided = orders.filter((o) => o.status === 'voided');
+
+  const activeInternal = internalUsages.filter((u) => u.status !== 'voided');
+  const voidedInternal = internalUsages.filter((u) => u.status === 'voided');
+
+  const totalOmzet = completed.reduce((s, o) => s + (Number(o.total) || 0), 0);
+  const totalOrderHpp = completed.reduce((s, o) => s + (Number(o.totalHpp) || 0), 0);
+  const totalInternalHpp = activeInternal.reduce((s, u) => s + (Number(u.hppCost) || 0), 0);
+  const totalAllHpp = totalOrderHpp + totalInternalHpp;
+  const totalDiskon = completed.reduce((s, o) => s + (Number(o.discount) || 0), 0);
+  const labaKotor = totalOmzet - totalAllHpp;
+  const margin = totalOmzet > 0 ? Math.round((labaKotor / totalOmzet) * 100) : 0;
+
+  const byMethod = {};
+  completed.forEach((o) => {
+    const key = o.paymentMethod || 'Tunai';
+    byMethod[key] = (byMethod[key] || 0) + (Number(o.total) || 0);
+  });
+
+  const periodLabel = filters.dateFrom || filters.dateTo
+    ? `${filters.dateFrom || 'Awal'} s/d ${filters.dateTo || 'Sekarang'}`
+    : 'Semua Periode';
+  const statusMap = { all: 'Semua Status', completed: 'Selesai Saja', voided: 'Void Saja' };
+  const statusLabel = statusMap[filters.status] || 'Semua Status';
+  const printedAt = new Date().toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const methodBadges = Object.entries(byMethod)
+    .map(([m, v]) => `<div class="pay-item"><span>${esc(m)}</span><strong>${rp(v)}</strong></div>`)
+    .join('');
+
+  const tableRows = orders.map((o, idx) => {
+    const dt = new Date(o.createdAt).toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const hpp = Math.round(Number(o.totalHpp) || 0);
+    const total = Math.round(Number(o.total) || 0);
+    const laba = total - hpp;
+    const isVoid = o.status === 'voided';
+    return `
+      <tr class="${isVoid ? 'void-row' : ''}">
+        <td class="num">${idx + 1}</td>
+        <td class="mono">${esc(o.id)}</td>
+        <td>${esc(dt)}</td>
+        <td>${esc(o.customerName || o.guestName || 'Tamu Umum')}</td>
+        <td>${esc(o.cashierName || '-')}</td>
+        <td>${esc(o.orderType || 'Dine-in')}</td>
+        <td>${esc(o.paymentMethod || 'Tunai')}</td>
+        <td class="num">${rp(total)}</td>
+        <td class="num">${rp(hpp)}</td>
+        <td class="num bold">${rp(laba)}</td>
+        <td><span class="status ${isVoid ? 'st-void' : 'st-ok'}">${isVoid ? 'Void' : 'Selesai'}</span></td>
+      </tr>`;
+  }).join('');
+
+  const internalSection = internalUsages.length > 0 ? `
+    <div class="section-title">JURNAL PEMAKAIAN INTERNAL (STAFF MEAL &amp; KALIBRASI ESPRESSO)</div>
+    <table style="margin-bottom:14px;">
+      <thead>
+        <tr>
+          <th class="num">No</th>
+          <th>ID</th>
+          <th>Waktu</th>
+          <th>Jenis</th>
+          <th>Item &amp; Bahan Terpotong</th>
+          <th>Staf</th>
+          <th class="num">Beban HPP</th>
+          <th>Audit</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${internalUsages.map((u, idx) => {
+          const dt = new Date(u.createdAt).toLocaleString('id-ID', {
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+          const bomText = (u.ingredients || [])
+            .map((i) => `${i.name} -${i.qty}${i.unit}`)
+            .join(', ');
+          const isVoid = u.status === 'voided';
+          const badgeClass = isVoid
+            ? 'st-void'
+            : u.flagged && !u.verified
+              ? 'st-void'
+              : u.flagged && u.verified
+                ? 'st-info'
+                : 'st-ok';
+          const badgeLabel = isVoid
+            ? 'Void'
+            : u.flagged && !u.verified
+              ? 'Anomali'
+              : u.flagged && u.verified
+                ? 'Terverifikasi'
+                : 'Normal';
+          return `
+            <tr class="${isVoid ? 'void-row' : ''}">
+              <td class="num">${idx + 1}</td>
+              <td class="mono">${esc(u.id)}</td>
+              <td>${esc(dt)}</td>
+              <td>${esc(u.type === 'staff_meal' ? 'Staff Meal' : 'Kalibrasi')}</td>
+              <td><b>${esc(u.itemLabel)}</b>${bomText ? ` <span style="color:#64748b;">(${esc(bomText)})</span>` : ''}${isVoid && u.voidReason ? ` <span style="color:#b42318;">[Void: ${esc(u.voidReason)}]</span>` : ''}</td>
+              <td>${esc(u.employeeName || '-')}</td>
+              <td class="num bold">${rp(Math.round(Number(u.hppCost) || 0))}</td>
+              <td><span class="status ${badgeClass}">${badgeLabel}</span></td>
+            </tr>`;
+        }).join('')}
+      </tbody>
+      <tfoot>
+        <tr>
+          <td colspan="6">TOTAL BEBAN HPP PEMAKAIAN INTERNAL AKTIF (${activeInternal.length} AKTIF${voidedInternal.length > 0 ? `, ${voidedInternal.length} VOID` : ''})</td>
+          <td class="num">${rp(Math.round(totalInternalHpp))}</td>
+          <td>Non-Omzet</td>
+        </tr>
+      </tfoot>
+    </table>` : '';
+
+  runIframePrint(`<!doctype html>
+<html lang="id"><head><meta charset="utf-8" /><title>Laporan Penjualan ${esc(businessName)}</title>
+<style>
+  @page { size: A4 landscape; margin: 14mm 12mm; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #fff;
+    color: #181c25;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+    font-size: 10.5px;
+    line-height: 1.45;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    border-bottom: 2px solid #231710;
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+  }
+  .brand-name { font-size: 18px; font-weight: 800; color: #231710; letter-spacing: -0.02em; }
+  .brand-meta { font-size: 9.5px; color: #525866; margin-top: 2px; }
+  .doc-title { text-align: right; }
+  .doc-title h1 { margin: 0; font-size: 15px; font-weight: 800; letter-spacing: 0.03em; color: #231710; }
+  .doc-meta { font-size: 9.5px; color: #525866; margin-top: 3px; }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .kpi-box {
+    border: 1px solid #d8dde6;
+    border-radius: 6px;
+    padding: 9px 11px;
+    background: #fafbfc;
+  }
+  .kpi-label { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #64748b; }
+  .kpi-val { font-size: 15px; font-weight: 800; color: #181c25; margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .kpi-sub { font-size: 9px; color: #64748b; margin-top: 2px; }
+  .pay-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    padding: 8px 12px;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    margin-bottom: 14px;
+    background: #fff;
+    font-size: 10px;
+  }
+  .pay-item { display: flex; gap: 6px; align-items: baseline; }
+  .pay-item span { color: #64748b; }
+  .pay-item strong { font-variant-numeric: tabular-nums; }
+  .section-title {
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    color: #231710;
+    margin: 16px 0 6px;
+    page-break-after: avoid;
+    break-after: avoid;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 9.5px; }
+  thead { display: table-header-group; }
+  tfoot { display: table-row-group; }
+  th {
+    background: #231710;
+    color: #fff;
+    text-align: left;
+    padding: 7px 6px;
+    font-weight: 700;
+    font-size: 9px;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  td {
+    padding: 6px;
+    border-bottom: 1px solid #e5e7eb;
+    vertical-align: middle;
+  }
+  tr { break-inside: avoid; page-break-inside: avoid; }
+  tbody tr:nth-child(even) { background: #fafafa; }
+  .void-row td { color: #94a3b8; text-decoration: line-through; }
+  .void-row .status { text-decoration: none; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; white-space: nowrap; }
+  .bold { font-weight: 700; }
+  .status {
+    display: inline-block;
+    padding: 2px 6px;
+    border-radius: 99px;
+    font-size: 8.5px;
+    font-weight: 700;
+  }
+  .st-ok { background: #e6f6ee; color: #166534; }
+  .st-info { background: #e0f2fe; color: #0369a1; }
+  .st-void { background: #feeceb; color: #b42318; }
+  tfoot td {
+    border-top: 2px solid #231710;
+    border-bottom: 2px solid #231710;
+    background: #f8fafc;
+    font-weight: 800;
+    padding: 8px 6px;
+  }
+  .sign-row {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 24px;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  .sign-box { width: 200px; text-align: center; font-size: 9.5px; }
+  .sign-line { margin-top: 42px; border-top: 1px solid #334155; padding-top: 4px; font-weight: 700; }
+</style></head>
+<body>
+  <div class="header">
+    <div>
+      <div class="brand-name">${esc(businessName)}</div>
+      <div class="brand-meta">${esc(address)} · Telp: ${esc(phone)}</div>
+    </div>
+    <div class="doc-title">
+      <h1>LAPORAN PENJUALAN &amp; LABA KOTOR</h1>
+      <div class="doc-meta">Periode: <b>${esc(periodLabel)}</b> · Filter: ${esc(statusLabel)}</div>
+      <div class="doc-meta">Dicetak: ${esc(printedAt)} WIB · Oleh: ${esc(printedBy)}</div>
+    </div>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi-box">
+      <div class="kpi-label">Omzet Bersih</div>
+      <div class="kpi-val">${rp(totalOmzet)}</div>
+      <div class="kpi-sub">${completed.length} transaksi selesai (${voided.length} void)</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-label">Total Beban HPP</div>
+      <div class="kpi-val">${rp(Math.round(totalAllHpp))}</div>
+      <div class="kpi-sub">Order: ${rp(Math.round(totalOrderHpp))} · Internal: ${rp(Math.round(totalInternalHpp))}</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-label">Laba Kotor Bersih</div>
+      <div class="kpi-val">${rp(Math.round(labaKotor))}</div>
+      <div class="kpi-sub">Total diskon/poin: ${rp(Math.round(totalDiskon))}</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-label">Gross Margin</div>
+      <div class="kpi-val">${margin}%</div>
+      <div class="kpi-sub">Rata-rata order: ${rp(completed.length ? Math.round(totalOmzet / completed.length) : 0)}</div>
+    </div>
+  </div>
+
+  <div class="pay-strip">
+    <div class="pay-item"><span>Rincian Pembayaran (Selesai):</span></div>
+    ${methodBadges || '<div class="pay-item"><strong>Belum ada transaksi selesai</strong></div>'}
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th class="num">No</th>
+        <th>Order ID</th>
+        <th>Waktu</th>
+        <th>Pelanggan</th>
+        <th>Kasir</th>
+        <th>Layanan</th>
+        <th>Metode</th>
+        <th class="num">Total</th>
+        <th class="num">HPP</th>
+        <th class="num">Laba Kotor</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${tableRows || '<tr><td colspan="11" style="text-align:center;padding:18px;color:#64748b;">Tidak ada data transaksi pada filter ini.</td></tr>'}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td colspan="7">TOTAL TRANSAKSI SELESAI (${completed.length} ORDER)</td>
+        <td class="num">${rp(totalOmzet)}</td>
+        <td class="num">${rp(Math.round(totalOrderHpp))}</td>
+        <td class="num">${rp(Math.round(totalOmzet - totalOrderHpp))}</td>
+        <td>${totalOmzet > 0 ? Math.round(((totalOmzet - totalOrderHpp) / totalOmzet) * 100) : 0}%</td>
+      </tr>
+    </tfoot>
+  </table>
+
+  ${internalSection}
+
+  <div class="sign-row">
+    <div class="sign-box">
+      <div>Disiapkan oleh,</div>
+      <div class="sign-line">${esc(printedBy)}</div>
+    </div>
+    <div class="sign-box">
+      <div>Disetujui oleh,</div>
+      <div class="sign-line">Manager / Owner</div>
+    </div>
   </div>
 </body></html>`);
 }

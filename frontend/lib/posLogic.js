@@ -1,4 +1,43 @@
-﻿export function applyCustomizationsToRecipe(recipe, customizations = {}) {
+﻿export const CALIBRATION_PRESETS = [
+  {
+    id: 'black_arabica',
+    label: 'Kalibrasi Black (Arabica)',
+    desc: '18g Arabica Argopuro + 60ml Air',
+    recipe: [
+      { rawMaterialId: 'rm-001', qty: 18 },
+      { rawMaterialId: 'rm-041', qty: 60 },
+    ],
+  },
+  {
+    id: 'black_robusta',
+    label: 'Kalibrasi Black (Robusta)',
+    desc: '18g Robusta Hayati + 60ml Air',
+    recipe: [
+      { rawMaterialId: 'rm-002', qty: 18 },
+      { rawMaterialId: 'rm-041', qty: 60 },
+    ],
+  },
+  {
+    id: 'white_fresh',
+    label: 'Kalibrasi White (Freshmilk)',
+    desc: '18g Arabica Argopuro + 120ml Freshmilk',
+    recipe: [
+      { rawMaterialId: 'rm-001', qty: 18 },
+      { rawMaterialId: 'rm-003', qty: 120 },
+    ],
+  },
+  {
+    id: 'white_uht',
+    label: 'Kalibrasi White (UHT)',
+    desc: '18g Robusta Hayati + 120ml UHT Milk',
+    recipe: [
+      { rawMaterialId: 'rm-002', qty: 18 },
+      { rawMaterialId: 'rm-004', qty: 120 },
+    ],
+  },
+];
+
+export function applyCustomizationsToRecipe(recipe, customizations = {}) {
   let r = (recipe || []).map(x => ({ ...x }));
   const SUGAR_IDS  = new Set(['rm-006', 'rm-007', 'rm-008', 'rm-009', 'rm-010']);
   const MILK_IDS   = new Set(['rm-003', 'rm-004', 'rm-005']);
@@ -29,15 +68,18 @@
   return r.filter(x => x.qty > 0);
 }
 
+export function computeRecipeCost(recipe = [], rawMaterials = []) {
+  return (recipe || []).reduce((sum, r) => {
+    const rm = (rawMaterials || []).find(m => m.id === r.rawMaterialId);
+    return sum + (rm ? (Number(rm.costPerUnit) || 0) * (Number(r.qty) || 0) : 0);
+  }, 0);
+}
+
 export function computeHpp(product, variantName, rawMaterials, customizations = {}) {
   const variant = variantName && product.variants ? product.variants.find(v => v.name === variantName) : null;
   const baseRecipe = variant ? variant.recipe : (product.recipe || []);
   const recipe = applyCustomizationsToRecipe(baseRecipe, customizations);
-
-  return recipe.reduce((s, r) => {
-    const rm = rawMaterials.find(m => m.id === r.rawMaterialId);
-    return s + (rm ? rm.costPerUnit * r.qty : 0);
-  }, 0);
+  return computeRecipeCost(recipe, rawMaterials);
 }
 
 export function getMaxCraftableQty(product, variantName, rawMaterials, currentCart = [], allProducts = [], customizations = {}) {
@@ -97,6 +139,84 @@ export function computeOrderDiscount(items = [], discount = null, customer = nul
   return Math.min(eligibleSubtotal, Math.round(val));
 }
 
+export function evaluateInternalUsagePolicy({
+  type,
+  shiftId,
+  employeeId,
+  existingUsages = [],
+  staffMealQuota = 1,
+  calibrationWarnLimit = 3,
+}) {
+  const safeQuota = Math.max(1, parseInt(staffMealQuota, 10) || 1);
+  const safeCalLimit = Math.max(1, parseInt(calibrationWarnLimit, 10) || 3);
+  const shiftUsages = (existingUsages || []).filter(
+    u => u.shiftId === shiftId && u.status !== 'voided'
+  );
+
+  if (type === 'staff_meal') {
+    const usedByEmp = shiftUsages.filter(
+      u => u.type === 'staff_meal' && String(u.employeeId) === String(employeeId)
+    ).length;
+    if (usedByEmp >= safeQuota) {
+      return {
+        allowed: false,
+        flagged: false,
+        usedCount: usedByEmp,
+        limit: safeQuota,
+        reason: `Kuota jatah staf (${safeQuota}x per shift) untuk staf ini sudah terpakai.`,
+      };
+    }
+    return {
+      allowed: true,
+      flagged: false,
+      usedCount: usedByEmp + 1,
+      limit: safeQuota,
+      reason: null,
+    };
+  }
+
+  if (type === 'calibration') {
+    const usedCal = shiftUsages.filter(u => u.type === 'calibration').length;
+    const nextCount = usedCal + 1;
+    const flagged = nextCount > safeCalLimit;
+    return {
+      allowed: true,
+      flagged,
+      usedCount: nextCount,
+      limit: safeCalLimit,
+      reason: flagged
+        ? `Melebihi batas wajar kalibrasi (${nextCount}/${safeCalLimit} kali dalam 1 shift)`
+        : null,
+    };
+  }
+
+  return { allowed: false, flagged: false, usedCount: 0, limit: 0, reason: 'Jenis pemakaian internal tidak valid.' };
+}
+
+export function verifyStaffClockIn({ employee, pin, dutyEmployeeIds = [] }) {
+  if (!employee) {
+    return { ok: false, reason: 'Data staf tidak ditemukan.' };
+  }
+  if (employee.status && employee.status !== 'active') {
+    return { ok: false, reason: `Akun ${employee.name} sedang nonaktif.` };
+  }
+  if ((dutyEmployeeIds || []).map(String).includes(String(employee.id))) {
+    return { ok: false, reason: `${employee.name} sudah tercatat absen masuk pada shift ini.` };
+  }
+  const cleanPin = String(pin || '').trim();
+  if (!/^\d{4,6}$/.test(cleanPin)) {
+    return { ok: false, reason: 'PIN absen harus berupa 4 hingga 6 digit angka.' };
+  }
+  const expectedPin = String(employee.pin || '').trim();
+  if (!expectedPin) {
+    return { ok: false, reason: `PIN pribadi untuk ${employee.name} belum diatur.` };
+  }
+  if (expectedPin !== cleanPin) {
+    return { ok: false, reason: 'PIN tidak sesuai. Pastikan staf memasukkan PIN pribadinya sendiri.' };
+  }
+  return { ok: true, reason: null };
+}
+
 export function redeemLoyaltyPoints(balance, total, pointsValue = 1000) {
   const redeemed = Math.min(Math.max(0, balance), pointsValue > 0 ? Math.floor(total / pointsValue) : 0);
   return { redeemed, discount: redeemed * pointsValue, netTotal: Math.max(0, total - redeemed * pointsValue) };
@@ -105,8 +225,6 @@ export function redeemLoyaltyPoints(balance, total, pointsValue = 1000) {
 export function expectedDrawerCash(orders, openingCash = 0) {
   return openingCash + orders.filter(o => o.status === 'completed').reduce((sum, order) => {
     if (order.paymentMethod === 'Tunai') return sum + order.total;
-    if (order.paymentMethod === 'Tunai+QRIS') return sum + (order.cashAmount || 0);
-    if (order.paymentMethod === 'Tunai+EDC') return sum + (order.cashAmount || 0);
     return sum;
   }, 0);
 }
@@ -159,5 +277,5 @@ export async function verifyAuditChain(logs) {
     }
     prevHash = entry.entryHash;
   }
-  return { valid: true, checked: sorted.length, failing: null, reason: null };
+  return { valid: true, checked: logs.length, failing: null, reason: null };
 }

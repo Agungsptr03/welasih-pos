@@ -1,7 +1,9 @@
 ﻿import {
   initStore,
   productsStore,
+  categoriesStore,
   rawMaterialsStore,
+  internalUsagesStore,
   ordersStore,
   customersStore,
   employeesStore,
@@ -20,6 +22,7 @@
   POINTS_VALUE,
   POINTS_RATE,
 } from '@/lib/store';
+import { CALIBRATION_PRESETS } from '@/lib/posLogic';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || '';
 let apiOnline = false;
@@ -85,7 +88,7 @@ export const api = {
     }
     return loginOffline(data.username, data.password);
   },
-  logout: async () => { /* no-op in demo mode */ },
+  logout: async () => {},
 
   getProducts: async (params = {}) => remoteOrLocal(
     () => apiFetch('/api/products'),
@@ -95,6 +98,10 @@ export const api = {
     () => apiFetch('/api/products/categories'),
     () => productsStore.getCategories()
   ),
+  getCategoryList: async () => categoriesStore.getAll(),
+  createCategory: async (data) => categoriesStore.add(data),
+  updateCategory: async (id, data) => categoriesStore.update(id, data),
+  deleteCategory: async (id) => categoriesStore.delete(id),
   createProduct: async (data) => remoteOrLocal(
     () => apiFetch('/api/products', { method: 'POST', body: JSON.stringify(data) }),
     () => productsStore.add(data)
@@ -142,6 +149,7 @@ export const api = {
     () => apiFetch('/api/employees'),
     () => employeesStore.getAll()
   ),
+  getStaffRoster: async () => employeesStore.getRoster(),
   createEmployee: async (data) => remoteOrLocal(
     () => apiFetch('/api/employees', { method: 'POST', body: JSON.stringify(data) }),
     () => employeesStore.add(data)
@@ -205,9 +213,17 @@ export const api = {
   addRawMaterial: async (data) => rawMaterialsStore.add(data),
   deleteRawMaterial: async (id) => rawMaterialsStore.delete(id),
 
+  getInternalUsages: async (params = {}) => internalUsagesStore.getAll(params),
+  recordInternalUsage: async (data) => internalUsagesStore.record(data),
+  updateInternalUsageNote: async (id, notes, actor, role) => internalUsagesStore.updateNote(id, notes, actor, role),
+  verifyInternalUsageAnomaly: async (id, verifiedNote, actor, role) => internalUsagesStore.verifyAnomaly(id, verifiedNote, actor, role),
+  voidInternalUsage: async (id, reason, actor, role) => internalUsagesStore.void(id, reason, actor, role),
+
   getShifts: async () => shiftsStore.getAll(),
   getActiveShift: async () => shiftsStore.getActive(),
   openShift: async (data) => shiftsStore.open(data),
+  clockInStaffWithPin: async (shiftId, employeeId, pin, actor, role) => shiftsStore.clockInWithPin(shiftId, employeeId, pin, actor, role),
+  updateShiftDutyStaff: async (shiftId, employeeIds, actor, role) => shiftsStore.updateDutyStaff(shiftId, employeeIds, actor, role),
   closeShift: async (id, data) => shiftsStore.close(id, data),
 
   getAuditLogs: async () => remoteOrLocal(
@@ -228,7 +244,7 @@ export const api = {
   resetDemoData: async () => { await resetDemoData(); return { success: true }; },
 };
 
-export { computeHpp, getMaxCraftableQty, POINTS_VALUE, POINTS_RATE };
+export { CALIBRATION_PRESETS, computeHpp, getMaxCraftableQty, POINTS_VALUE, POINTS_RATE };
 
 export function formatCurrency(amount) {
   return 'Rp ' + new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(amount || 0);
@@ -269,4 +285,3 @@ export const CATEGORY_LABEL = {
   'Snack': 'Snack',
   'Tambahan': 'Tambahan',
 };
-

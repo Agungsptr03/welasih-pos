@@ -21,7 +21,7 @@ import {
   Search, Plus, Minus, Trash2, X, Printer,
   Star, ShoppingBag, PauseCircle, Check,
   Coffee, CreditCard, Smartphone, Banknote, Sparkles,
-  CupSoda, Croissant, Utensils, Split, Pencil, UserPlus,
+  CupSoda, Croissant, Utensils, Pencil, UserPlus,
   Delete, MessageSquarePlus, Receipt,
 } from 'lucide-react';
 
@@ -37,7 +37,7 @@ const CORE_PAYMENTS = [
 ];
 
 const EDC_BANKS = ['BCA', 'Mandiri', 'BRI', 'BNI'];
-const CATEGORY_ORDER = ['Signature', 'Kopi', 'Non-Kopi', 'Makanan', 'Snack'];
+const FALLBACK_CATEGORY_ORDER = ['Signature', 'Kopi', 'Non-Kopi', 'Makanan', 'Snack'];
 
 const BEVERAGE_NOTE_CHIPS = ['Es Dipisah', 'Extra Panas', 'Jangan Terlalu Manis', 'Cup Terpisah'];
 const FOOD_NOTE_CHIPS = ['Sajikan Hangat', 'Saus Pisah', 'Potong Dua', 'Alat Makan Ekstra'];
@@ -71,12 +71,14 @@ function smartCashSuggestions(total) {
   return [...candidates].sort((a, b) => a - b).slice(0, 3);
 }
 
-function CategoryIcon({ cat }) {
+function CategoryIcon({ cat, categoryList }) {
   if (cat === 'Signature') return <Sparkles size={14} strokeWidth={2.1} />;
   if (cat === 'Kopi') return <Coffee size={14} strokeWidth={2.1} />;
   if (cat === 'Makanan') return <Utensils size={14} strokeWidth={2.1} />;
   if (cat === 'Snack') return <Croissant size={14} strokeWidth={2.1} />;
-  return <CupSoda size={14} strokeWidth={2.1} />;
+  return isDrinkCategory(cat, categoryList)
+    ? <CupSoda size={14} strokeWidth={2.1} />
+    : <Utensils size={14} strokeWidth={2.1} />;
 }
 
 function QRMatrix({ data, size = 148 }) {
@@ -138,9 +140,9 @@ function TouchNumpad({ value, onChange }) {
   );
 }
 
-function ProductConfigModal({ product, initialItem, rawMaterials, maxPortions, onConfirm, onClose }) {
+function ProductConfigModal({ product, initialItem, rawMaterials, categoryList, maxPortions, onConfirm, onClose }) {
   const hasVariants = product.variants && product.variants.length > 0;
-  const isDrink = isDrinkCategory(product.category);
+  const isDrink = isDrinkCategory(product.category, categoryList);
 
   const [variantName, setVariantName] = useState(
     initialItem?.variant || (hasVariants ? product.variants[0].name : null)
@@ -718,6 +720,7 @@ function CenteredPaymentModal({
   tableTag,
   customerLabel,
   settings,
+  categoryList,
   appliedDiscount,
   redeemPoints,
   onTogglePoints,
@@ -726,10 +729,7 @@ function CenteredPaymentModal({
   processing,
 }) {
   const [baseMethod, setBaseMethod] = useState('Tunai');
-  const [splitWithCash, setSplitWithCash] = useState(false);
   const [cashGiven, setCashGiven] = useState('');
-  const [splitNonCash, setSplitNonCash] = useState('');
-  const [splitCash, setSplitCash] = useState('');
   const [edcBank, setEdcBank] = useState('BCA');
   const [edcApproval, setEdcApproval] = useState('');
 
@@ -745,53 +745,21 @@ function CenteredPaymentModal({
   const serviceBadgeText = [orderType, orderLabel].filter(Boolean).join(' · ');
 
   const total = totals.total;
-  const effectiveMethod = baseMethod === 'Tunai' ? 'Tunai' : splitWithCash ? `Tunai+${baseMethod}` : baseMethod;
   const given = parseRupiah(cashGiven);
-  const splitO = parseRupiah(splitNonCash);
-  const splitC = parseRupiah(splitCash);
-
-  let cashPortion = total;
-  let qrisPortion = 0;
-  if (effectiveMethod === 'QRIS') {
-    cashPortion = 0;
-    qrisPortion = total;
-  } else if (effectiveMethod === 'EDC') {
-    cashPortion = 0;
-  } else if (effectiveMethod === 'Tunai+QRIS') {
-    qrisPortion = Math.min(total, splitO);
-    cashPortion = Math.max(0, total - qrisPortion);
-  } else if (effectiveMethod === 'Tunai+EDC') {
-    cashPortion = Math.max(0, total - Math.min(total, splitO));
-  }
-
-  const change = effectiveMethod === 'Tunai'
-    ? given - total
-    : splitWithCash
-      ? splitC - cashPortion
-      : 0;
+  const cashPortion = baseMethod === 'Tunai' ? total : 0;
+  const qrisPortion = baseMethod === 'QRIS' ? total : 0;
+  const change = baseMethod === 'Tunai' ? given - total : 0;
 
   const suggestions = useMemo(() => smartCashSuggestions(total), [total]);
 
   function handleConfirm() {
-    if (effectiveMethod === 'Tunai' && total > 0 && given < total) {
+    if (baseMethod === 'Tunai' && total > 0 && given < total) {
       toast('Uang tunai diterima masih kurang dari total tagihan', 'error');
       return;
     }
-    if (splitWithCash && (splitO <= 0 || splitO >= total)) {
-      toast(`Isi nominal ${baseMethod} sebagian (lebih kecil dari total tagihan)`, 'warning');
-      return;
-    }
-    if (splitWithCash && splitC < cashPortion) {
-      toast('Uang tunai pendamping kurang dari sisa tagihan tunai', 'error');
-      return;
-    }
-    const received = effectiveMethod === 'Tunai'
-      ? (total > 0 ? given : 0)
-      : splitWithCash
-        ? splitC
-        : total;
+    const received = baseMethod === 'Tunai' ? (total > 0 ? given : 0) : total;
     onSubmit({
-      paymentMethod: effectiveMethod,
+      paymentMethod: baseMethod,
       cashAmount: cashPortion,
       qrisAmount: qrisPortion,
       cashReceived: received,
@@ -826,7 +794,7 @@ function CenteredPaymentModal({
                 {cart.map(it => {
                   const itemMode = it.fulfillmentType || orderType;
                   const detailParts = [
-                    it.cupSize && isDrinkCategory(it.category) ? (it.cupSize === 'big' ? 'Big Size' : 'Regular') : null,
+                    it.cupSize && isDrinkCategory(it.category, categoryList) ? (it.cupSize === 'big' ? 'Big Size' : 'Regular') : null,
                     ...(it.mods || []).filter(m => !/^(big size|regular)$/i.test(m)),
                     itemMode !== orderType ? itemMode : null,
                   ].filter(Boolean);
@@ -892,7 +860,7 @@ function CenteredPaymentModal({
 
             <div>
               <div className="form-label">Metode Pembayaran</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 14 }}>
                 {CORE_PAYMENTS.map(m => {
                   const Icon = m.icon;
                   const active = baseMethod === m.id;
@@ -900,10 +868,7 @@ function CenteredPaymentModal({
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => {
-                        setBaseMethod(m.id);
-                        if (m.id === 'Tunai') setSplitWithCash(false);
-                      }}
+                      onClick={() => setBaseMethod(m.id)}
                       className={`btn ${active ? 'btn-primary' : 'btn-secondary'}`}
                       style={{ flexDirection: 'column', gap: 3, padding: '10px 6px', borderRadius: 16 }}
                     >
@@ -915,15 +880,7 @@ function CenteredPaymentModal({
                 })}
               </div>
 
-              {baseMethod !== 'Tunai' && total > 0 && (
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 12, background: splitWithCash ? 'var(--accent-subtle)' : 'var(--surface-subtle)', border: '1px solid var(--border)', fontSize: 12, fontWeight: 700, marginBottom: 12, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={splitWithCash} onChange={e => setSplitWithCash(e.target.checked)} />
-                  <Split size={14} color="var(--accent)" />
-                  <span>Split Bill (Sebagian Tunai + Sebagian {baseMethod})</span>
-                </label>
-              )}
-
-              {effectiveMethod === 'Tunai' && (
+              {baseMethod === 'Tunai' && (
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
                     <label className="form-label" style={{ marginBottom: 0 }}>Nominal Tunai Diterima (Rp)</label>
@@ -976,7 +933,7 @@ function CenteredPaymentModal({
                 </div>
               )}
 
-              {baseMethod === 'QRIS' && !splitWithCash && (
+              {baseMethod === 'QRIS' && (
                 <div className="qr-card" style={{ padding: 20 }}>
                   <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 10 }}>QRIS Dinamis Welasih Coffee</div>
                   <div className="qr-box">
@@ -992,7 +949,7 @@ function CenteredPaymentModal({
               )}
 
               {baseMethod === 'EDC' && (
-                <div style={{ background: 'var(--surface-subtle)', borderRadius: 16, padding: 14, marginBottom: splitWithCash ? 10 : 0 }}>
+                <div style={{ background: 'var(--surface-subtle)', borderRadius: 16, padding: 14 }}>
                   <label className="form-label">Pilih Mesin Terminal Bank</label>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginBottom: 12 }}>
                     {EDC_BANKS.map(b => (
@@ -1015,39 +972,6 @@ function CenteredPaymentModal({
                     maxLength={8}
                     style={{ background: 'var(--surface)' }}
                   />
-                </div>
-              )}
-
-              {splitWithCash && (
-                <div style={{ background: 'var(--surface-subtle)', borderRadius: 16, padding: 14 }}>
-                  <div className="form-group">
-                    <label className="form-label">1. Nominal via {baseMethod} (Rp)</label>
-                    <input
-                      className="form-control tabular"
-                      style={{ background: 'var(--surface)', textAlign: 'right', fontWeight: 800 }}
-                      value={splitNonCash}
-                      onChange={e => {
-                        const f = formatInputRupiah(e.target.value);
-                        setSplitNonCash(f);
-                        setSplitCash(formatInputRupiah(String(Math.max(0, total - parseRupiah(f)))));
-                      }}
-                      placeholder="0"
-                    />
-                  </div>
-                  <div className="form-group" style={{ marginBottom: 6 }}>
-                    <label className="form-label">2. Sisa Tagihan Tunai ({formatCurrency(cashPortion)}) - Uang Diterima</label>
-                    <input
-                      className="form-control tabular"
-                      style={{ background: 'var(--surface)', textAlign: 'right', fontWeight: 800 }}
-                      value={splitCash}
-                      onChange={e => setSplitCash(formatInputRupiah(e.target.value))}
-                      placeholder="0"
-                    />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700, color: 'var(--success)' }}>
-                    <span>Masuk Kas Laci: {formatCurrency(cashPortion)}</span>
-                    <span>Kembalian: {formatCurrency(Math.max(0, change))}</span>
-                  </div>
                 </div>
               )}
             </div>
@@ -1073,15 +997,15 @@ function CenteredPaymentModal({
   );
 }
 
-function PaymentSuccessReceiptModal({ receipt, settings, onClose }) {
+function PaymentSuccessReceiptModal({ receipt, settings, categoryList, onClose }) {
   const [view, setView] = useState('struk');
   const s = settings || {};
   const customerDisplay = receipt.customerName || receipt.guestName || 'Tamu Umum';
   const showTable = !!(s.enableTableNumber && receipt.orderType === 'Dine-in' && receipt.tableTag);
   const serviceTag = showTable ? receipt.tableTag : receipt.orderType;
   const clockLabel = formatClockWib(receipt.createdAt);
-  const { barItems, kitchenItems } = splitOrderByStation(receipt);
-  const cupStickers = expandCupStickers(receipt);
+  const { barItems, kitchenItems } = splitOrderByStation(receipt, null, categoryList);
+  const cupStickers = expandCupStickers(receipt, null, categoryList);
   const breakdown = resolveReceiptBreakdown(receipt);
 
   const tabs = [
@@ -1308,6 +1232,7 @@ function PaymentSuccessReceiptModal({ receipt, settings, onClose }) {
 export default function KasirPage() {
   const [user, setUser] = useState(null);
   const [products, setProducts] = useState([]);
+  const [categoryList, setCategoryList] = useState([]);
   const [rawMaterials, setRawMaterials] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [discounts, setDiscounts] = useState([]);
@@ -1343,18 +1268,20 @@ export default function KasirPage() {
   const searchRef = useRef(null);
 
   const loadAll = useCallback(async () => {
-    const [ps, rms, cs, ds, st, shifts] = await Promise.all([
+    const [ps, cats, rms, cs, ds, st, shifts] = await Promise.all([
       api.getProducts(),
+      api.getCategoryList().catch(() => []),
       api.getRawMaterials(),
       api.getCustomers(),
       api.getDiscounts(),
       api.getSettings(),
       api.getShifts(),
     ]);
-    setProducts(ps);
-    setRawMaterials(rms);
-    setCustomers(cs);
-    setDiscounts(ds);
+    setProducts(Array.isArray(ps) ? ps : []);
+    setCategoryList(Array.isArray(cats) ? cats : []);
+    setRawMaterials(Array.isArray(rms) ? rms : []);
+    setCustomers(Array.isArray(cs) ? cs : []);
+    setDiscounts(Array.isArray(ds) ? ds : []);
     setSettings({ takeawayPackagingFee: 2000, ...(st || {}) });
     setActiveShift((shifts || []).find(s => s.status === 'active') || null);
     setLoading(false);
@@ -1370,9 +1297,12 @@ export default function KasirPage() {
   }, []);
 
   const categories = useMemo(() => {
-    const existing = [...new Set(products.map(p => p.category))];
-    return CATEGORY_ORDER.filter(c => existing.includes(c)).concat(existing.filter(c => !CATEGORY_ORDER.includes(c)));
-  }, [products]);
+    const base = categoryList.length > 0
+      ? categoryList.map(c => c.name)
+      : FALLBACK_CATEGORY_ORDER;
+    const extra = [...new Set(products.map(p => p.category))].filter(c => c && !base.includes(c));
+    return [...base, ...extra];
+  }, [categoryList, products]);
 
   const categoryCounts = useMemo(() => {
     const map = {};
@@ -1414,7 +1344,9 @@ export default function KasirPage() {
     const packaging = calculateTakeawayFee(
       cart,
       orderType,
-      settings?.takeawayPackagingFee ?? 2000
+      settings?.takeawayPackagingFee ?? 2000,
+      null,
+      categoryList
     );
     const total = Math.max(0, subtotal - itemDiscount - pointsDiscount + packaging.total);
     return {
@@ -1503,7 +1435,7 @@ export default function KasirPage() {
     }
 
     const hpp = computeHpp(product, variantName, rawMaterials, customizations);
-    const isDrink = isDrinkCategory(product.category);
+    const isDrink = isDrinkCategory(product.category, categoryList);
     const mods = [
       addons.sugar && addons.sugar !== 'Normal 100%' ? addons.sugar : null,
       addons.ice && addons.ice !== 'Normal Ice' ? addons.ice : null,
@@ -1522,6 +1454,7 @@ export default function KasirPage() {
           productId: product.id,
           name: product.name,
           category: product.category,
+          station: isDrink ? 'bar' : 'kitchen',
           variant: variantName,
           cupSize: isDrink ? cupSize : 'regular',
           fulfillmentType: itemFulfillment,
@@ -1620,10 +1553,14 @@ export default function KasirPage() {
     const t = cartTotals();
     setPayProcessing(true);
     try {
-      const itemsPayload = cart.map(({ key, ...i }) => ({
-        ...i,
-        fulfillmentType: i.fulfillmentType || orderType,
-      }));
+      const itemsPayload = cart.map(item => {
+        const clean = { ...item };
+        delete clean.key;
+        return {
+          ...clean,
+          fulfillmentType: item.fulfillmentType || orderType,
+        };
+      });
       const created = await api.createOrder({
         items: itemsPayload,
         paymentMethod: payData.paymentMethod,
@@ -1765,7 +1702,7 @@ export default function KasirPage() {
           </button>
           {categories.map(cat => (
             <button key={cat} type="button" className={`enozom-cat-pill${category === cat ? ' active' : ''}`} onClick={() => setCategory(cat)}>
-              <span className="enozom-cat-icon"><CategoryIcon cat={cat} /></span>
+              <span className="enozom-cat-icon"><CategoryIcon cat={cat} categoryList={categoryList} /></span>
               <span>{cat} ({categoryCounts[cat] || 0})</span>
             </button>
           ))}
@@ -2048,6 +1985,7 @@ export default function KasirPage() {
           product={configModal.product}
           initialItem={configModal.initialItem}
           rawMaterials={rawMaterials}
+          categoryList={categoryList}
           maxPortions={(prod, vName, cust) => {
             const base = configModal.initialItem ? cart.filter(i => i.key !== configModal.initialItem.key) : cart;
             return maxCraftable(prod, vName, base, cust);
@@ -2228,6 +2166,7 @@ export default function KasirPage() {
           tableTag={tableTag}
           customerLabel={activeCustomerLabel}
           settings={settings}
+          categoryList={categoryList}
           appliedDiscount={appliedDiscount}
           redeemPoints={redeemPoints}
           onTogglePoints={setRedeemPoints}
@@ -2241,6 +2180,7 @@ export default function KasirPage() {
         <PaymentSuccessReceiptModal
           receipt={completedReceipt}
           settings={settings}
+          categoryList={categoryList}
           onClose={() => setCompletedReceipt(null)}
         />
       )}

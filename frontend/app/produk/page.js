@@ -1,18 +1,27 @@
 ﻿'use client';
 /* eslint-disable @next/next/no-img-element */
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useCallback } from 'react';
 import { api, formatCurrency, computeHpp, getUser } from '@/lib/api';
 import { getProductPhoto, getProductRemoteFallback } from '@/lib/menuMedia';
+import { isDrinkCategory } from '@/lib/posRevisionConfig';
 import { toast } from '@/components/Toast';
-import { Plus, Pencil, Trash2, X, Search, FlaskConical } from 'lucide-react';
+import {
+  Plus, Pencil, Trash2, X, Search, FlaskConical, FolderKanban, Check,
+} from 'lucide-react';
 
-const CATEGORIES = ['Signature', 'Kopi', 'Non-Kopi', 'Makanan', 'Snack'];
-const DRINK_CATS = ['Signature', 'Kopi', 'Non-Kopi'];
+const FALLBACK_CATEGORIES = [
+  { id: 'cat-signature', name: 'Signature', station: 'bar' },
+  { id: 'cat-kopi',      name: 'Kopi',      station: 'bar' },
+  { id: 'cat-non-kopi',  name: 'Non-Kopi',  station: 'bar' },
+  { id: 'cat-makanan',   name: 'Makanan',   station: 'kitchen' },
+  { id: 'cat-snack',     name: 'Snack',     station: 'kitchen' },
+];
 
 export default function ProdukPage() {
   const [user, setUser] = useState(null);
   const [products, setProducts] = useState([]);
   const [rawMaterials, setRawMaterials] = useState([]);
+  const [categoryList, setCategoryList] = useState(FALLBACK_CATEGORIES);
   const [loading, setLoading] = useState(true);
   const [cat, setCat] = useState('');
   const [search, setSearch] = useState('');
@@ -20,12 +29,35 @@ export default function ProdukPage() {
   const [form, setForm] = useState({});
   const [deleteTarget, setDeleteTarget] = useState(null);
 
+  const [catModal, setCatModal] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatStation, setNewCatStation] = useState('bar');
+  const [editingCatId, setEditingCatId] = useState(null);
+  const [editCatName, setEditCatName] = useState('');
+  const [editCatStation, setEditCatStation] = useState('bar');
+
+  const loadData = useCallback(async () => {
+    const [ps, rms, cats] = await Promise.all([
+      api.getProducts(),
+      api.getRawMaterials(),
+      api.getCategoryList().catch(() => FALLBACK_CATEGORIES),
+    ]);
+    setProducts(Array.isArray(ps) ? ps : []);
+    setRawMaterials(Array.isArray(rms) ? rms : []);
+    setCategoryList(Array.isArray(cats) && cats.length > 0 ? cats : FALLBACK_CATEGORIES);
+    setLoading(false);
+  }, []);
+
   useEffect(() => {
     setUser(getUser());
-    Promise.all([api.getProducts(), api.getRawMaterials()]).then(([ps, rms]) => {
-      setProducts(ps); setRawMaterials(rms); setLoading(false);
-    }).catch(() => setLoading(false));
-  }, []);
+    loadData().catch(() => setLoading(false));
+  }, [loadData]);
+
+  const categoryNames = useMemo(() => {
+    const base = categoryList.map(c => c.name);
+    const extra = [...new Set(products.map(p => p.category))].filter(c => c && !base.includes(c));
+    return [...base, ...extra];
+  }, [categoryList, products]);
 
   const filtered = useMemo(() => products.filter(p => {
     if (cat && p.category !== cat) return false;
@@ -34,13 +66,29 @@ export default function ProdukPage() {
   }), [products, cat, search]);
 
   function openAdd() {
-    setForm({ name: '', category: 'Kopi', price: '25000', sku: `MNU-${products.length + 1}`, description: '', recipe: [{ rawMaterialId: 'rm-001', qty: 18 }], bigSizePriceDelta: '5000', bigSizeRecipeMultiplier: '1.35' });
+    const defaultCat = categoryNames[0] || 'Kopi';
+    setForm({
+      name: '',
+      category: defaultCat,
+      price: '25000',
+      sku: `MNU-${products.length + 1}`,
+      description: '',
+      recipe: [{ rawMaterialId: 'rm-001', qty: 18 }],
+      bigSizePriceDelta: '5000',
+      bigSizeRecipeMultiplier: '1.35',
+    });
     setModal('add');
   }
 
   function openEdit(p) {
     const baseRecipe = p.variants?.length ? p.variants[0].recipe : (p.recipe || []);
-    setForm({ ...p, price: String(p.variants?.length ? p.variants[0].price : p.price), recipe: baseRecipe.map(r => ({ ...r })), bigSizePriceDelta: String(p.bigSizePriceDelta ?? 5000), bigSizeRecipeMultiplier: String(p.bigSizeRecipeMultiplier ?? 1.35) });
+    setForm({
+      ...p,
+      price: String(p.variants?.length ? p.variants[0].price : p.price),
+      recipe: baseRecipe.map(r => ({ ...r })),
+      bigSizePriceDelta: String(p.bigSizePriceDelta ?? 5000),
+      bigSizeRecipeMultiplier: String(p.bigSizeRecipeMultiplier ?? 1.35),
+    });
     setModal('edit');
   }
 
@@ -52,7 +100,9 @@ export default function ProdukPage() {
   function updateRecipeRow(idx, field, val) {
     setForm(f => ({
       ...f,
-      recipe: (f.recipe || []).map((r, i) => i === idx ? { ...r, [field]: field === 'qty' ? Math.max(0, Number(val) || 0) : val } : r),
+      recipe: (f.recipe || []).map((r, i) => (
+        i === idx ? { ...r, [field]: field === 'qty' ? Math.max(0, Number(val) || 0) : val } : r
+      )),
     }));
   }
 
@@ -61,17 +111,22 @@ export default function ProdukPage() {
   }
 
   async function save() {
-    if (!form.name || !form.price) { toast('Nama dan harga jual wajib diisi', 'error'); return; }
+    if (!form.name || !form.price) {
+      toast('Nama dan harga jual wajib diisi', 'error');
+      return;
+    }
     try {
       const priceNum = parseFloat(form.price);
       const cleanRecipe = (form.recipe || []).filter(r => r.rawMaterialId && r.qty > 0);
-      const isDrink = DRINK_CATS.includes(form.category);
+      const isDrink = isDrinkCategory(form.category, categoryList);
       const payload = {
         ...form,
         price: priceNum,
         recipe: form.variants?.length ? [] : cleanRecipe,
         ...(form.variants?.length ? {
-          variants: form.variants.map((v, idx) => idx === 0 ? { ...v, price: priceNum, recipe: cleanRecipe } : v),
+          variants: form.variants.map((v, idx) => (
+            idx === 0 ? { ...v, price: priceNum, recipe: cleanRecipe } : v
+          )),
         } : {}),
         ...(isDrink ? {
           bigSizePriceDelta: Math.max(0, Number(form.bigSizePriceDelta) || 5000),
@@ -82,8 +137,10 @@ export default function ProdukPage() {
       else await api.updateProduct(form.id, payload);
       toast(modal === 'add' ? 'Menu baru ditambahkan' : 'Menu & resep BOM diperbarui', 'success');
       setModal(null);
-      setProducts(await api.getProducts());
-    } catch (e) { toast(e.message, 'error'); }
+      await loadData();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
   }
 
   async function confirmDelete() {
@@ -91,14 +148,63 @@ export default function ProdukPage() {
     await api.deleteProduct(deleteTarget.id);
     toast(`Menu "${deleteTarget.name}" dihapus`, 'info');
     setDeleteTarget(null);
-    setProducts(await api.getProducts());
+    await loadData();
   }
 
-  if (loading) return (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 300 }}>
-      <div className="spin" style={{ width: 26, height: 26, border: '3px solid var(--border)', borderTopColor: 'var(--accent)', borderRadius: '50%' }} />
-    </div>
-  );
+  async function handleAddCategory(e) {
+    e.preventDefault();
+    if (!newCatName.trim()) {
+      toast('Nama kategori wajib diisi', 'warning');
+      return;
+    }
+    try {
+      await api.createCategory({ name: newCatName.trim(), station: newCatStation });
+      toast(`Kategori "${newCatName.trim()}" ditambahkan`, 'success');
+      setNewCatName('');
+      setNewCatStation('bar');
+      await loadData();
+    } catch (err) {
+      toast(err.message || 'Gagal menambah kategori', 'error');
+    }
+  }
+
+  async function handleSaveCategoryEdit(id, oldName) {
+    if (!editCatName.trim()) {
+      toast('Nama kategori tidak boleh kosong', 'warning');
+      return;
+    }
+    try {
+      const updated = await api.updateCategory(id, {
+        name: editCatName.trim(),
+        station: editCatStation,
+      });
+      if (cat === oldName) setCat(updated.name);
+      setEditingCatId(null);
+      toast(`Kategori diperbarui menjadi "${updated.name}"`, 'success');
+      await loadData();
+    } catch (err) {
+      toast(err.message || 'Gagal memperbarui kategori', 'error');
+    }
+  }
+
+  async function handleDeleteCategory(entry) {
+    try {
+      await api.deleteCategory(entry.id);
+      if (cat === entry.name) setCat('');
+      toast(`Kategori "${entry.name}" dihapus`, 'info');
+      await loadData();
+    } catch (err) {
+      toast(err.message || 'Kategori gagal dihapus', 'warning');
+    }
+  }
+
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 300 }}>
+        <div className="spin" style={{ width: 26, height: 26, border: '3px solid var(--border)', borderTopColor: 'var(--accent)', borderRadius: '50%' }} />
+      </div>
+    );
+  }
 
   const isAdmin = user?.role === 'admin';
   const liveHpp = (form.recipe || []).reduce((s, r) => {
@@ -113,20 +219,44 @@ export default function ProdukPage() {
       <div className="filter-bar" style={{ justifyContent: 'space-between' }}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <div className="seg-tabs">
-            <button className={`seg-tab${!cat ? ' active' : ''}`} onClick={() => setCat('')}>Semua ({products.length})</button>
-            {CATEGORIES.map(c => (
-              <button key={c} className={`seg-tab${cat === c ? ' active' : ''}`} onClick={() => setCat(c)}>{c}</button>
+            <button type="button" className={`seg-tab${!cat ? ' active' : ''}`} onClick={() => setCat('')}>
+              Semua ({products.length})
+            </button>
+            {categoryNames.map(c => (
+              <button key={c} type="button" className={`seg-tab${cat === c ? ' active' : ''}`} onClick={() => setCat(c)}>
+                {c}
+              </button>
             ))}
           </div>
-          <div style={{ position: 'relative', minWidth: 220 }}>
+          <div style={{ position: 'relative', minWidth: 210 }}>
             <Search size={14} style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-dim)' }} />
-            <input className="form-control" style={{ paddingLeft: 34, height: 38 }} value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari nama menu atau SKU..." />
+            <input
+              className="form-control"
+              style={{ paddingLeft: 34, height: 38 }}
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="Cari nama menu atau SKU..."
+            />
           </div>
         </div>
         {isAdmin && (
-          <button className="btn btn-primary btn-pill btn-sm" onClick={openAdd}>
-            <Plus size={15} /> Tambah Menu & Resep
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-pill btn-sm"
+              onClick={() => {
+                setEditingCatId(null);
+                setNewCatName('');
+                setNewCatStation('bar');
+                setCatModal(true);
+              }}
+            >
+              <FolderKanban size={15} /> Kelola Kategori
+            </button>
+            <button type="button" className="btn btn-primary btn-pill btn-sm" onClick={openAdd}>
+              <Plus size={15} /> Tambah Menu & Resep
+            </button>
+          </div>
         )}
       </div>
 
@@ -135,9 +265,14 @@ export default function ProdukPage() {
           <table>
             <thead>
               <tr>
-                <th>Menu</th><th>SKU</th><th>Kategori</th>
-                <th className="num">Harga Jual</th><th className="num">Modal HPP</th><th className="num">Gross Margin</th>
-                <th>Varian</th>{isAdmin && <th>Aksi</th>}
+                <th>Menu</th>
+                <th>SKU</th>
+                <th>Kategori</th>
+                <th className="num">Harga Jual</th>
+                <th className="num">Modal HPP</th>
+                <th className="num">Gross Margin</th>
+                <th>Varian</th>
+                {isAdmin && <th>Aksi</th>}
               </tr>
             </thead>
             <tbody>
@@ -154,7 +289,10 @@ export default function ProdukPage() {
                           src={getProductPhoto(p)}
                           alt={p.name}
                           style={{ width: 42, height: 42, borderRadius: 12, objectFit: 'cover', flexShrink: 0 }}
-                          onError={e => { e.currentTarget.onerror = null; e.currentTarget.src = getProductRemoteFallback(p); }}
+                          onError={e => {
+                            e.currentTarget.onerror = null;
+                            e.currentTarget.src = getProductRemoteFallback(p);
+                          }}
                         />
                         <div>
                           <div style={{ fontWeight: 800 }}>{p.name}</div>
@@ -179,25 +317,184 @@ export default function ProdukPage() {
                     {isAdmin && (
                       <td>
                         <div style={{ display: 'flex', gap: 6 }}>
-                          <button className="btn btn-secondary btn-xs btn-pill" onClick={() => openEdit(p)}><Pencil size={12} /> Edit</button>
-                          <button className="btn btn-danger btn-xs btn-pill" onClick={() => setDeleteTarget(p)}><Trash2 size={12} /></button>
+                          <button type="button" className="btn btn-secondary btn-xs btn-pill" onClick={() => openEdit(p)}>
+                            <Pencil size={12} /> Edit
+                          </button>
+                          <button type="button" className="btn btn-danger btn-xs btn-pill" onClick={() => setDeleteTarget(p)}>
+                            <Trash2 size={12} />
+                          </button>
                         </div>
                       </td>
                     )}
                   </tr>
                 );
               })}
+              {!filtered.length && (
+                <tr>
+                  <td colSpan={isAdmin ? 8 : 7} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 28 }}>
+                    Tidak ada menu pada filter ini.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
       </div>
 
+      {/* Modal Kelola Kategori (Tambah / Edit / Hapus) */}
+      {catModal && isAdmin && (
+        <div className="modal-overlay" onClick={() => setCatModal(false)}>
+          <div className="modal modal-md" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
+            <div className="modal-header">
+              <div>
+                <div className="modal-title">Kelola Kategori Menu</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  Tambahkan kategori baru atau ubah nama dan stasiun produksi (Bar / Dapur)
+                </div>
+              </div>
+              <button type="button" className="modal-close" onClick={() => setCatModal(false)} aria-label="Tutup">
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="modal-body">
+              <form
+                onSubmit={handleAddCategory}
+                style={{ display: 'grid', gridTemplateColumns: '1fr 140px auto', gap: 8, marginBottom: 16 }}
+              >
+                <input
+                  className="form-control"
+                  value={newCatName}
+                  onChange={e => setNewCatName(e.target.value)}
+                  placeholder="Nama kategori baru (mis: Pastry / Seasonal)..."
+                  maxLength={40}
+                />
+                <select
+                  className="form-control"
+                  value={newCatStation}
+                  onChange={e => setNewCatStation(e.target.value)}
+                >
+                  <option value="bar">Bar (Minuman)</option>
+                  <option value="kitchen">Dapur (Makanan)</option>
+                </select>
+                <button type="submit" className="btn btn-primary btn-sm" style={{ borderRadius: 12 }}>
+                  <Plus size={14} /> Tambah
+                </button>
+              </form>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 340, overflowY: 'auto' }}>
+                {categoryList.map(entry => {
+                  const usedCount = products.filter(p => p.category === entry.name).length;
+                  const isEditing = editingCatId === entry.id;
+
+                  return (
+                    <div
+                      key={entry.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '10px 12px',
+                        borderRadius: 14,
+                        background: 'var(--surface-subtle)',
+                        border: '1px solid var(--border)',
+                      }}
+                    >
+                      {isEditing ? (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 135px auto auto', gap: 6, width: '100%', alignItems: 'center' }}>
+                          <input
+                            className="form-control"
+                            style={{ background: 'var(--surface)', height: 34, padding: '0 10px', fontSize: 13 }}
+                            value={editCatName}
+                            onChange={e => setEditCatName(e.target.value)}
+                            maxLength={40}
+                            autoFocus
+                          />
+                          <select
+                            className="form-control"
+                            style={{ background: 'var(--surface)', height: 34, padding: '0 26px 0 8px', fontSize: 12 }}
+                            value={editCatStation}
+                            onChange={e => setEditCatStation(e.target.value)}
+                          >
+                            <option value="bar">Bar (Minuman)</option>
+                            <option value="kitchen">Dapur (Makanan)</option>
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-xs"
+                            onClick={() => handleSaveCategoryEdit(entry.id, entry.name)}
+                            title="Simpan"
+                          >
+                            <Check size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            onClick={() => setEditingCatId(null)}
+                            title="Batal"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                            <strong style={{ fontSize: 13.5 }}>{entry.name}</strong>
+                            <span className={`badge ${entry.station === 'bar' ? 'badge-accent' : 'badge-warning'}`}>
+                              {entry.station === 'bar' ? 'Bar' : 'Dapur'}
+                            </span>
+                            <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                              {usedCount} menu
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={() => {
+                                setEditingCatId(entry.id);
+                                setEditCatName(entry.name);
+                                setEditCatStation(entry.station || 'bar');
+                              }}
+                              title="Edit kategori"
+                            >
+                              <Pencil size={12} /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              disabled={usedCount > 0}
+                              onClick={() => handleDeleteCategory(entry)}
+                              title={usedCount > 0 ? 'Pindahkan menu dari kategori ini terlebih dahulu' : 'Hapus kategori'}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <button type="button" className="btn btn-primary btn-pill btn-sm" onClick={() => setCatModal(false)}>
+                Selesai
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Tambah / Edit Menu & BOM */}
       {modal && isAdmin && (
         <div className="modal-overlay" onClick={() => setModal(null)}>
           <div className="modal modal-lg" onClick={e => e.stopPropagation()} style={{ maxWidth: 620 }}>
             <div className="modal-header">
               <div className="modal-title">{modal === 'add' ? 'Tambah Menu & Resep BOM' : `Edit Menu · ${form.name}`}</div>
-              <button className="modal-close" onClick={() => setModal(null)}><X size={15} /></button>
+              <button type="button" className="modal-close" onClick={() => setModal(null)}><X size={15} /></button>
             </div>
             <div className="modal-body">
               <div className="grid-2">
@@ -207,8 +504,8 @@ export default function ProdukPage() {
                 </div>
                 <div className="form-group">
                   <label className="form-label">Kategori</label>
-                  <select className="form-control" value={form.category || 'Kopi'} onChange={e => setForm(f => ({ ...f, category: e.target.value }))}>
-                    {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                  <select className="form-control" value={form.category || categoryNames[0] || 'Kopi'} onChange={e => setForm(f => ({ ...f, category: e.target.value }))}>
+                    {categoryNames.map(c => <option key={c} value={c}>{c}</option>)}
                   </select>
                 </div>
               </div>
@@ -227,7 +524,7 @@ export default function ProdukPage() {
                 <input className="form-control" value={form.description || ''} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
               </div>
 
-              {DRINK_CATS.includes(form.category) && (
+              {isDrinkCategory(form.category, categoryList) && (
                 <div className="grid-2">
                   <div className="form-group">
                     <label className="form-label">Tambahan Harga Big Size (Rp)</label>
@@ -240,7 +537,6 @@ export default function ProdukPage() {
                 </div>
               )}
 
-              {/* Interactive Bill of Materials Recipe Builder */}
               <div style={{ background: 'var(--surface-subtle)', borderRadius: 18, padding: 14, border: '1px solid var(--border)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                   <span style={{ fontSize: 13, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -255,16 +551,30 @@ export default function ProdukPage() {
                   const mat = rawMaterials.find(m => m.id === r.rawMaterialId);
                   return (
                     <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1.6fr 0.8fr auto', gap: 8, marginBottom: 8, alignItems: 'center' }}>
-                      <select className="form-control" style={{ background: 'var(--surface)', padding: '7px 28px 7px 10px', fontSize: 12.5 }} value={r.rawMaterialId} onChange={e => updateRecipeRow(idx, 'rawMaterialId', e.target.value)}>
+                      <select
+                        className="form-control"
+                        style={{ background: 'var(--surface)', padding: '7px 28px 7px 10px', fontSize: 12.5 }}
+                        value={r.rawMaterialId}
+                        onChange={e => updateRecipeRow(idx, 'rawMaterialId', e.target.value)}
+                      >
                         {rawMaterials.map(rm => (
                           <option key={rm.id} value={rm.id}>{rm.name} (Rp {rm.costPerUnit}/{rm.unit})</option>
                         ))}
                       </select>
                       <div style={{ position: 'relative' }}>
-                        <input className="form-control tabular" type="number" min="0" style={{ background: 'var(--surface)', padding: '7px 42px 7px 10px', fontSize: 12.5 }} value={r.qty} onChange={e => updateRecipeRow(idx, 'qty', e.target.value)} />
+                        <input
+                          className="form-control tabular"
+                          type="number"
+                          min="0"
+                          style={{ background: 'var(--surface)', padding: '7px 42px 7px 10px', fontSize: 12.5 }}
+                          value={r.qty}
+                          onChange={e => updateRecipeRow(idx, 'qty', e.target.value)}
+                        />
                         <span style={{ position: 'absolute', right: 10, top: 8, fontSize: 11, color: 'var(--text-dim)' }}>{mat?.unit || 'gr'}</span>
                       </div>
-                      <button type="button" className="btn btn-danger btn-xs btn-icon" onClick={() => removeRecipeRow(idx)}><Trash2 size={12} /></button>
+                      <button type="button" className="btn btn-danger btn-xs btn-icon" onClick={() => removeRecipeRow(idx)}>
+                        <Trash2 size={12} />
+                      </button>
                     </div>
                   );
                 })}
@@ -276,8 +586,8 @@ export default function ProdukPage() {
               </div>
             </div>
             <div className="modal-footer">
-              <button className="btn btn-secondary btn-pill" onClick={() => setModal(null)}>Batal</button>
-              <button className="btn btn-primary btn-pill" onClick={save}>Simpan Menu</button>
+              <button type="button" className="btn btn-secondary btn-pill" onClick={() => setModal(null)}>Batal</button>
+              <button type="button" className="btn btn-primary btn-pill" onClick={save}>Simpan Menu</button>
             </div>
           </div>
         </div>
@@ -288,7 +598,7 @@ export default function ProdukPage() {
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 380 }}>
             <div className="modal-header">
               <div className="modal-title">Hapus Menu?</div>
-              <button className="modal-close" onClick={() => setDeleteTarget(null)}><X size={15} /></button>
+              <button type="button" className="modal-close" onClick={() => setDeleteTarget(null)}><X size={15} /></button>
             </div>
             <div className="modal-body">
               <p style={{ fontSize: 13.5, color: 'var(--text-muted)', lineHeight: 1.6 }}>
@@ -296,8 +606,10 @@ export default function ProdukPage() {
               </p>
             </div>
             <div className="modal-footer">
-              <button className="btn btn-secondary btn-pill" onClick={() => setDeleteTarget(null)}>Batal</button>
-              <button className="btn btn-danger btn-pill" onClick={confirmDelete}><Trash2 size={14} /> Ya, Hapus</button>
+              <button type="button" className="btn btn-secondary btn-pill" onClick={() => setDeleteTarget(null)}>Batal</button>
+              <button type="button" className="btn btn-danger btn-pill" onClick={confirmDelete}>
+                <Trash2 size={14} /> Ya, Hapus
+              </button>
             </div>
           </div>
         </div>

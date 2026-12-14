@@ -6,15 +6,16 @@ import { canAccess } from '@/lib/rbac';
 import { groupQueueTicketsByStation } from '@/lib/orderRouting';
 import AccountProfilePopover from './AccountProfilePopover';
 import {
-  Home, ShoppingBag, Coffee, Clock, Utensils, FlaskConical,
+  Home, ShoppingBag, Coffee, Clock, CupSoda, Utensils, FlaskConical,
   ReceiptText, TicketPercent, Users, ShieldCheck, Settings, LogOut, UserCog, X,
 } from 'lucide-react';
 
 export const RAIL_ITEMS = [
   { icon: Home,          label: 'Home',     href: '/dashboard' },
   { icon: ShoppingBag,   label: 'Kasir',    href: '/kasir' },
-  { icon: Coffee,        label: 'Barista',  href: '/barista', badgeKey: 'queue' },
+  { icon: Coffee,        label: 'Antrian',  href: '/barista', badgeKey: 'queue' },
   { icon: Clock,         label: 'Shift',    href: '/shift' },
+  { icon: CupSoda,       label: 'Internal', href: '/internal', badgeKey: 'internal' },
   { icon: Utensils,      label: 'Menu',     href: '/produk' },
   { icon: FlaskConical,  label: 'Stok',     href: '/inventori', badgeKey: 'stock' },
   { icon: ReceiptText,   label: 'Riwayat',  href: '/laporan' },
@@ -30,7 +31,7 @@ export default function Sidebar({ user: userProp }) {
   const router = useRouter();
   const [user, setUser] = useState(userProp || null);
   const [imgErr, setImgErr] = useState(false);
-  const [badges, setBadges] = useState({ queue: 0, stock: 0 });
+  const [badges, setBadges] = useState({ queue: 0, stock: 0, internal: 0 });
   const [activeShift, setActiveShift] = useState(null);
   const [logoutModal, setLogoutModal] = useState(false);
 
@@ -41,17 +42,25 @@ export default function Sidebar({ user: userProp }) {
       try {
         const u = userProp || getUser();
         const isAdmin = u?.role === 'admin';
-        const [q, ps, shifts, rms] = await Promise.all([
+        const [q, ps, cats, shifts, rms, usages] = await Promise.all([
           api.getBaristaQueue(),
           api.getProducts().catch(() => []),
+          api.getCategoryList().catch(() => []),
           api.getShifts(),
           isAdmin ? api.getRawMaterials() : Promise.resolve([]),
+          isAdmin ? api.getInternalUsages().catch(() => []) : Promise.resolve([]),
         ]);
-        const grouped = groupQueueTicketsByStation(q || [], ps || []);
+        const currentShift = (shifts || []).find(s => s.status === 'active') || null;
+        const grouped = groupQueueTicketsByStation(q || [], ps || [], cats || []);
         const activeQ = grouped.filter(g => g.stage !== 'Selesai').length;
         const lowS = isAdmin ? (rms || []).filter(m => m.stock < m.minStock).length : 0;
-        setBadges({ queue: activeQ, stock: lowS });
-        setActiveShift((shifts || []).find(s => s.status === 'active') || null);
+        const pendingAnomalies = isAdmin
+          ? (usages || []).filter(
+              x => x.flagged && !x.verified && x.status !== 'voided' && (!currentShift || x.shiftId === currentShift.id)
+            ).length
+          : 0;
+        setBadges({ queue: activeQ, stock: lowS, internal: pendingAnomalies });
+        setActiveShift(currentShift);
       } catch {}
     }
     syncCounts();

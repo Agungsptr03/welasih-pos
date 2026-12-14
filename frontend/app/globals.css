@@ -1866,3 +1866,269 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     filter: none !important;
   }
 }
+
+/* =========================================================
+   Welasih Coffee — Warm Specialty Coffee Theme & Transition
+   ========================================================= */
+html:root,
+html[data-theme="light"] {
+  --bg: #F3EDE4;
+  --bg-canvas: #F3EDE4;
+  --bg-app: #F3EDE4;
+  --bg-page: #F3EDE4;
+  --surface: #FFFFFF;
+  --surface-card: #FFFFFF;
+  --surface-subtle: #F8F4EE;
+  --surface-hover: #EFE7DC;
+  --border: #E6DDD0;
+  --border-strong: #D4C6B4;
+  --text: #211914;
+  --text-muted: #6E6157;
+  --text-dim: #9A8C80;
+
+  --accent: #B85A24;
+  --accent-hover: #9C491A;
+  --accent-contrast: #FFFDF9;
+  --accent-subtle: rgba(184, 90, 36, 0.11);
+  --accent-border: rgba(184, 90, 36, 0.30);
+  --accent-glow: rgba(184, 90, 36, 0.42);
+  --primary: #B85A24;
+  --brand: #B85A24;
+
+  --success: #1B8A5A;
+  --success-bg: rgba(27, 138, 90, 0.11);
+  --warning: #C27816;
+  --warning-bg: rgba(194, 120, 22, 0.13);
+  --danger: #C53A3A;
+  --danger-bg: rgba(197, 58, 58, 0.10);
+  --danger-border: rgba(197, 58, 58, 0.28);
+  --info: #2D6D9A;
+  --info-bg: rgba(45, 109, 154, 0.11);
+
+  --kpi-accent-bg: rgba(184, 90, 36, 0.13);
+  --kpi-success-bg: rgba(27, 138, 90, 0.13);
+  --kpi-danger-bg: rgba(197, 58, 58, 0.12);
+  --kpi-warning-bg: rgba(194, 120, 22, 0.14);
+}
+
+html[data-theme="dark"] {
+  --bg: #14100D;
+  --bg-canvas: #14100D;
+  --bg-app: #14100D;
+  --bg-page: #14100D;
+  --surface: #201A16;
+  --surface-card: #201A16;
+  --surface-subtle: #2A221D;
+  --surface-hover: #352B25;
+  --border: #372D26;
+  --border-strong: #4C3F36;
+  --text: #F6EFE6;
+  --text-muted: #B6A89B;
+  --text-dim: #82756A;
+
+  --accent: #E28842;
+  --accent-hover: #EE9954;
+  --accent-contrast: #1B130E;
+  --accent-subtle: rgba(226, 136, 66, 0.16);
+  --accent-border: rgba(226, 136, 66, 0.36);
+  --accent-glow: rgba(226, 136, 66, 0.40);
+  --primary: #E28842;
+  --brand: #E28842;
+
+  --success: #35B680;
+  --success-bg: rgba(53, 182, 128, 0.16);
+  --warning: #E5A438;
+  --warning-bg: rgba(229, 164, 56, 0.16);
+  --danger: #E66565;
+  --danger-bg: rgba(230, 101, 101, 0.16);
+  --danger-border: rgba(230, 101, 101, 0.35);
+  --info: #62A7D8;
+  --info-bg: rgba(98, 167, 216, 0.16);
+
+  --kpi-accent-bg: rgba(226, 136, 66, 0.18);
+  --kpi-success-bg: rgba(53, 182, 128, 0.17);
+  --kpi-danger-bg: rgba(230, 101, 101, 0.17);
+  --kpi-warning-bg: rgba(229, 164, 56, 0.18);
+}
+
+/* Permukaan Utama & Navigasi */
+html,
+body,
+.app-shell,
+.main-area,
+.page-content {
+  background-color: var(--bg) !important;
+  color: var(--text);
+}
+
+.slim-rail,
+.day-topbar,
+.fummo-bottom-dock,
+.mobile-rail-sheet {
+  background-color: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+
+.card,
+.cheseto-kpi-card,
+.stat-card,
+.modal,
+.notif-panel,
+.tave-order-panel {
+  background-color: var(--surface) !important;
+  border-color: var(--border) !important;
+  color: var(--text);
+}
+
+html[data-theme="dark"] .card,
+html[data-theme="dark"] .cheseto-kpi-card,
+html[data-theme="dark"] .stat-card {
+  box-shadow: 0 12px 28px -18px rgba(0, 0, 0, 0.78) !important;
+}
+
+.cheseto-dish-item,
+.kds-drink-box,
+.pay-summary-box,
+.voucher-ticket,
+.enozom-search-box input {
+  background-color: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+/* Tombol, Tab Aktif, & Aksen Roasted Caramel */
+.btn.btn-primary {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: var(--accent-contrast) !important;
+  box-shadow: 0 6px 16px -6px var(--accent-glow) !important;
+}
+
+.btn.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover) !important;
+  border-color: var(--accent-hover) !important;
+}
+
+.btn.btn-secondary,
+.pill-chip,
+.icon-circle-btn,
+.modal-close {
+  background-color: var(--surface-subtle) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
+}
+
+.btn.btn-secondary:hover:not(:disabled),
+.pill-chip:hover:not(:disabled),
+.icon-circle-btn:hover:not(:disabled),
+.modal-close:hover:not(:disabled) {
+  background-color: var(--surface-hover) !important;
+  border-color: var(--border-strong) !important;
+}
+
+.seg-tabs {
+  background-color: var(--surface-subtle) !important;
+  border: 1px solid var(--border) !important;
+}
+
+.seg-tabs .seg-tab {
+  color: var(--text-muted);
+}
+
+.seg-tabs .seg-tab.active,
+.tave-mode-pills .tave-mode-btn.active,
+.enozom-cat-strip .enozom-cat-pill.active,
+.enozom-stepper .enozom-step-btn.plus {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: var(--accent-contrast) !important;
+  box-shadow: 0 5px 14px -5px var(--accent-glow) !important;
+}
+
+.slim-rail .rail-item.active,
+.mobile-rail-sheet .rail-item.active,
+.fummo-bottom-dock .fummo-dock-btn.active {
+  background-color: var(--accent-subtle) !important;
+  color: var(--accent) !important;
+}
+
+.slim-rail .rail-item .rail-badge {
+  background: var(--accent) !important;
+  color: var(--accent-contrast) !important;
+}
+
+.view-all-link,
+.cheseto-dish-meta {
+  color: var(--accent) !important;
+}
+
+.badge.badge-accent {
+  background-color: var(--accent-subtle) !important;
+  color: var(--accent) !important;
+}
+
+/* Input & Tabel */
+.form-control {
+  background-color: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.form-control:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-subtle);
+}
+
+.table-wrap thead th {
+  background-color: var(--surface-subtle);
+  color: var(--text-muted);
+  border-bottom-color: var(--border);
+}
+
+.table-wrap tbody td {
+  border-bottom-color: var(--border);
+}
+
+.table-wrap tbody tr:hover {
+  background-color: var(--surface-subtle);
+}
+
+/* Animasi Transisi Perpindahan Light <-> Dark Mode */
+@keyframes welasihThemeSpin {
+  0% {
+    transform: rotate(-120deg) scale(0.65);
+    opacity: 0.45;
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+html.theme-transitioning .day-topbar .icon-circle-btn[title="Ubah Tema Layar"] svg {
+  animation: welasihThemeSpin 400ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html.theme-transitioning,
+html.theme-transitioning *,
+html.theme-transitioning *::before,
+html.theme-transitioning *::after {
+  transition:
+    background-color 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    fill 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    stroke 380ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.theme-transitioning,
+  html.theme-transitioning *,
+  html.theme-transitioning *::before,
+  html.theme-transitioning *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

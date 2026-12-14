@@ -8,6 +8,7 @@ export const ROUTE_ACCESS = {
   '/kasir':      ['admin', 'cashier'],
   '/barista':    ['admin', 'cashier'],
   '/shift':      ['admin', 'cashier'],
+  '/internal':   ['admin', 'cashier'],
   '/produk':     ['admin'],
   '/inventori':  ['admin'],
   '/laporan':    ['admin'],

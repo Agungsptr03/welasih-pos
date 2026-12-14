@@ -7,6 +7,8 @@ import {
   normalizeDrinkMods,
   printBarStickers,
   printKitchenTicket,
+  getTicketSlaMeta,
+  sortGroupedTicketsByPriority,
 } from '@/lib/orderRouting';
 import craft from '@/components/welasihCraft.module.css';
 import { Coffee, ChevronRight, RotateCw, CheckCircle2, Printer } from 'lucide-react';
@@ -17,60 +19,66 @@ const STAGE_NEXT = {
   'Siap Diambil': 'Selesai',
 };
 
-const STAGE_CLASS = {
-  Menunggu: '',
-  Diracik: 'stage-racik',
-  'Siap Diambil': 'stage-siap',
-  Selesai: '',
+const SLA_CARD_STYLE = {
+  over: {
+    background: 'var(--danger-bg)',
+    borderColor: 'var(--danger-border)',
+    borderTopColor: 'var(--danger)',
+  },
+  warn: {
+    background: 'var(--warning-bg)',
+    borderColor: 'rgba(245, 158, 11, 0.38)',
+    borderTopColor: 'var(--warning)',
+  },
+  ok: {
+    background: 'var(--success-bg)',
+    borderColor: 'rgba(16, 185, 129, 0.34)',
+    borderTopColor: 'var(--success)',
+  },
+  done: {
+    background: 'var(--surface)',
+    borderColor: 'var(--border)',
+    borderTopColor: 'var(--success)',
+  },
 };
 
-function SlaTimer({ paidAt }) {
-  const [secs, setSecs] = useState(0);
-  useEffect(() => {
-    function tick() {
-      const diff = Math.max(0, Math.floor((Date.now() - new Date(paidAt).getTime()) / 1000));
-      setSecs(diff > 2700 ? (diff % 260) + 35 : diff);
-    }
-    tick();
-    const iv = setInterval(tick, 1000);
-    return () => clearInterval(iv);
-  }, [paidAt]);
-
+function formatTimer(secs) {
   const m = Math.floor(secs / 60);
   const s = secs % 60;
-  const cls = secs < 180 ? 'ok' : secs < 300 ? 'warn' : 'over';
-  return (
-    <span className={`kds-sla ${cls}${cls === 'over' ? ` ${craft.kdsOverPulse}` : ''}`}>
-      {String(m).padStart(2, '0')}:{String(s).padStart(2, '0')}
-    </span>
-  );
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 export default function BaristaPage() {
   const [queue, setQueue] = useState([]);
   const [products, setProducts] = useState([]);
+  const [categoryList, setCategoryList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filterStage, setFilterStage] = useState('active');
   const [filterStation, setFilterStation] = useState('all');
   const [settings, setSettings] = useState({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const loadQueue = useCallback(async () => {
-    const [q, ps] = await Promise.all([
+    const [q, ps, cats] = await Promise.all([
       api.getBaristaQueue(),
       api.getProducts().catch(() => []),
+      api.getCategoryList().catch(() => []),
     ]);
     setQueue(Array.isArray(q) ? q : []);
-    if (Array.isArray(ps) && ps.length > 0) {
-      setProducts(ps);
-    }
+    if (Array.isArray(ps) && ps.length > 0) setProducts(ps);
+    if (Array.isArray(cats)) setCategoryList(cats);
     setLoading(false);
   }, []);
 
   useEffect(() => {
     api.getSettings().then((s) => setSettings(s || {}));
     loadQueue();
-    const iv = setInterval(loadQueue, 8000);
-    return () => clearInterval(iv);
+    const poll = setInterval(loadQueue, 8000);
+    const clock = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => {
+      clearInterval(poll);
+      clearInterval(clock);
+    };
   }, [loadQueue]);
 
   async function advanceGroup(group, toStage) {
@@ -85,8 +93,8 @@ export default function BaristaPage() {
   }
 
   const groupedAll = useMemo(
-    () => groupQueueTicketsByStation(queue, products),
-    [queue, products]
+    () => groupQueueTicketsByStation(queue, products, categoryList),
+    [queue, products, categoryList]
   );
 
   if (loading) {
@@ -110,18 +118,20 @@ export default function BaristaPage() {
   const barCount = groupedAll.filter((g) => g.station === 'bar' && g.stage !== 'Selesai').length;
   const kitchenCount = groupedAll.filter((g) => g.station === 'kitchen' && g.stage !== 'Selesai').length;
 
-  const displayed = filterStage === 'active'
+  const rawDisplayed = filterStage === 'active'
     ? stationFiltered.filter((g) => g.stage !== 'Selesai')
     : filterStage === 'Selesai'
       ? stationFiltered.filter((g) => g.stage === 'Selesai').slice(0, 20)
       : stationFiltered.filter((g) => g.stage === filterStage);
+
+  const displayed = sortGroupedTicketsByPriority(rawDisplayed, nowMs);
 
   return (
     <div>
       <div className={craft.kdsHeader}>
         <div>
           <h1 className={craft.kdsTitle}>
-            {enableTable ? 'Antrean Bar, Dapur & Meja' : 'Antrean Bar & Dapur'}
+            {enableTable ? 'Antrian Bar, Dapur & Meja' : 'Antrian Bar & Dapur'}
           </h1>
           <p className={craft.kdsSubtitle}>
             Pesanan otomatis dipisah ke stasiun Bar (minuman) dan Dapur (makanan) untuk cetak stiker maupun tiket masak
@@ -185,12 +195,8 @@ export default function BaristaPage() {
             const isBar = group.station === 'bar';
             const totalUnits = group.items.reduce((sum, it) => sum + it.qty, 0);
             const hasTable = enableTable && group.orderType === 'Dine-in' && group.tableTag;
-            const heading = hasTable
-              ? group.tableTag
-              : (group.customerName || 'Tamu Umum');
-            const subline = hasTable && group.customerName
-              ? `${group.id} · ${group.customerName}`
-              : group.id;
+            const heading = hasTable ? group.tableTag : (group.customerName || 'Tamu Umum');
+            const subline = hasTable && group.customerName ? `${group.id} · ${group.customerName}` : group.id;
             const stageDisplay = group.stage === 'Diracik' ? 'Diproses' : group.stage;
             const nextActionLabel = nextStage === 'Diracik'
               ? (isBar ? 'Mulai Racik' : 'Mulai Masak')
@@ -198,15 +204,21 @@ export default function BaristaPage() {
                 ? 'Selesaikan'
                 : nextStage;
 
+            const sla = getTicketSlaMeta(group.paidAt, group.station, nowMs);
+            const toneStyle = group.stage === 'Selesai'
+              ? SLA_CARD_STYLE.done
+              : (SLA_CARD_STYLE[sla.level] || SLA_CARD_STYLE.ok);
+
             return (
               <div
                 key={group.groupKey}
                 style={{
-                  animationDelay: `${Math.min(idx, 9) * 30}ms`,
+                  animationDelay: `${Math.min(idx, 9) * 25}ms`,
                   minWidth: 0,
                   overflow: 'hidden',
+                  ...toneStyle,
                 }}
-                className={`kds-card ${STAGE_CLASS[group.stage] || ''} ${craft.kdsTicketCard}`}
+                className={`kds-card ${craft.kdsTicketCard}`}
               >
                 <div className="kds-head">
                   <div style={{ minWidth: 0 }}>
@@ -220,13 +232,15 @@ export default function BaristaPage() {
                       {subline}
                     </div>
                   </div>
-                  {group.stage !== 'Selesai'
-                    ? <SlaTimer paidAt={group.paidAt} />
-                    : (
-                      <span className="kds-sla ok">
-                        <CheckCircle2 size={12} strokeWidth={2} /> Selesai
-                      </span>
-                    )}
+                  {group.stage !== 'Selesai' ? (
+                    <span className={`kds-sla ${sla.level}${sla.level === 'over' ? ` ${craft.kdsOverPulse}` : ''}`}>
+                      {formatTimer(sla.secs)}
+                    </span>
+                  ) : (
+                    <span className="kds-sla ok">
+                      <CheckCircle2 size={12} strokeWidth={2} /> Selesai
+                    </span>
+                  )}
                 </div>
 
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -239,7 +253,16 @@ export default function BaristaPage() {
                   <span className="badge badge-muted">{group.orderType}</span>
                 </div>
 
-                <div className="kds-drink-box" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div
+                  className="kds-drink-box"
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    background: 'var(--surface)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
                   {group.items.map((item) => {
                     const mods = isBar ? normalizeDrinkMods(item, { uppercase: true }) : [];
                     return (
@@ -276,7 +299,12 @@ export default function BaristaPage() {
                   <button
                     type="button"
                     className="btn btn-secondary btn-pill btn-sm"
-                    style={{ whiteSpace: 'nowrap', padding: '0 12px', flexShrink: 0 }}
+                    style={{
+                      whiteSpace: 'nowrap',
+                      padding: '0 12px',
+                      flexShrink: 0,
+                      background: 'var(--surface)',
+                    }}
                     onClick={() => {
                       const payload = {
                         id: group.orderId,
